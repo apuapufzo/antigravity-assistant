@@ -764,12 +764,17 @@ function buildStatsPayload(format, nowMs) {
       })),
     })),
     peakText: peak > 0 ? format.formatTokensCompact(peak) : '',
-    models: (result?.models || []).slice(0, 8).map((item) => ({
+    models: (result?.models || []).slice(0, 8).map((item, index) => ({
       model: item.model,
       outputText: format.formatTokensCompact(item.output),
       exactText: format.formatTokens(item.output),
       output: item.output,
       calls: item.calls,
+      // 与柱状图共用调色板：最近 14 天出现过的模型沿用其固定下标，
+      // 只在更早窗口出现的模型顺延分配，避免与已用颜色撞车
+      colorIndex: modelColorIndex.has(item.model)
+        ? modelColorIndex.get(item.model)
+        : modelColorIndex.size + index,
       ratio:
         totals && totals.output > 0 ? item.output / totals.output : 0,
     })),
@@ -988,6 +993,19 @@ function buildHtml(webview) {
     flex: 0 0 auto;
     display: flex; gap: 6px; align-items: center;
     padding: 9px 10px 4px;
+  }
+  .stat-range .spacer { flex: 1 1 auto; }
+  .stat-refresh {
+    appearance: none; background: transparent;
+    border: 1px solid color-mix(in srgb, var(--vscode-foreground, #cccccc) 22%, transparent);
+    border-radius: 999px;
+    color: var(--vscode-descriptionForeground);
+    font-family: inherit; font-size: 10px;
+    padding: 3px 10px; cursor: pointer;
+  }
+  .stat-refresh:hover { color: var(--vscode-foreground); }
+  .stat-refresh:disabled {
+    cursor: default; opacity: 0.6; color: var(--vscode-descriptionForeground);
   }
   .chip {
     appearance: none; background: transparent;
@@ -1467,6 +1485,8 @@ function buildHtml(webview) {
       <button class="chip" data-window="7d">7 天</button>
       <button class="chip" data-window="30d">30 天</button>
       <button class="chip" data-window="all">全部</button>
+      <span class="spacer"></span>
+      <button class="stat-refresh" id="stat-refresh" title="重新扫描历史会话并更新统计">刷新</button>
     </div>
     <div class="stat-scan" id="stat-scan" hidden></div>
 
@@ -1509,6 +1529,9 @@ function buildHtml(webview) {
 
   /** 上下文构成的分段配色：进度条与图例共用同一数组，保证颜色一一对应 */
   const SEG_PALETTE = ['#4e94ce', '#d18616', '#3fb950', '#bc8cff', '#e5534b', '#39c5cf', '#db6d28', '#768390'];
+  /* 统计柱状图配色：首个颜色与「速度」列一致（vscode-charts-purple），
+     上下文分段条继续用上面的 SEG_PALETTE，两者互不影响 */
+  const CHART_PALETTE = ['#b180f0', '#4e94ce', '#d18616', '#3fb950', '#39c5cf', '#e5534b', '#bc8cff', '#768390'];
   /** 分段名称的中文映射（未知名称原样展示） */
   const SEG_NAME_ZH = {
     'Chat Messages': '对话消息',
@@ -1936,6 +1959,12 @@ function buildHtml(webview) {
 
     // 扫描进度
     const scan = $('stat-scan');
+    const refreshBtn = $('stat-refresh');
+    if (refreshBtn) {
+      const busy = Boolean(stats.scanning);
+      refreshBtn.disabled = busy;
+      refreshBtn.textContent = busy ? '刷新中' : '刷新';
+    }
     if (stats.scanning) {
       scan.hidden = false;
       scan.textContent =
@@ -2025,7 +2054,7 @@ function buildHtml(webview) {
         rect.setAttribute('height', String(segH.toFixed(2)));
         // 用 CSSOM 设色：preset attribute 会被同名的 CSS 类规则覆盖
         rect.style.fill =
-          SEG_PALETTE[((seg.colorIndex % SEG_PALETTE.length) + SEG_PALETTE.length) % SEG_PALETTE.length];
+          CHART_PALETTE[((seg.colorIndex % CHART_PALETTE.length) + CHART_PALETTE.length) % CHART_PALETTE.length];
         // 顶部一段加圆角，其余保持直角，堆叠块之间不留缝
         svg.appendChild(rect);
         accH += segH;
@@ -2080,7 +2109,7 @@ function buildHtml(webview) {
       row.className = 'tip-row';
       const dot = document.createElement('i');
       dot.style.background =
-        SEG_PALETTE[((seg.colorIndex % SEG_PALETTE.length) + SEG_PALETTE.length) % SEG_PALETTE.length];
+        CHART_PALETTE[((seg.colorIndex % CHART_PALETTE.length) + CHART_PALETTE.length) % CHART_PALETTE.length];
       const name = document.createElement('span');
       name.textContent = seg.model;
       const value = document.createElement('b');
@@ -2158,6 +2187,11 @@ function buildHtml(webview) {
       fill.className = 'fill';
       // 动态宽度只能走 CSSOM：CSP 会丢弃 HTML 字符串里的内联 style
       fill.style.width = Math.max(2, Math.round(item.ratio * 100)) + '%';
+      // 与柱状图同色：同一模型在两处颜色一致
+      if (typeof item.colorIndex === 'number') {
+        fill.style.background =
+          CHART_PALETTE[((item.colorIndex % CHART_PALETTE.length) + CHART_PALETTE.length) % CHART_PALETTE.length];
+      }
       track.appendChild(fill);
 
       row.append(name, value, track);
@@ -2216,6 +2250,7 @@ function buildHtml(webview) {
   $('privacy').addEventListener('click', () => vscode.postMessage({ type: 'togglePrivacy' }));
   $('pick').addEventListener('click', () => vscode.postMessage({ type: 'pick' }));
   $('refresh-session').addEventListener('click', () => vscode.postMessage({ type: 'refreshSession' }));
+  $('stat-refresh').addEventListener('click', () => vscode.postMessage({ type: 'refreshStats' }));
   $('copy-session').addEventListener('click', () => vscode.postMessage({ type: 'copySession' }));
   $('settings').addEventListener('click', (event) => {
     event.stopPropagation();
@@ -2430,15 +2465,22 @@ function activate(context) {
           state.baseTried = false;
           void refreshQuota();
           void refreshContext();
-          void refreshStats(true);
+          // 统计只做增量：全量重扫走统计页自己的刷新按钮，避免工具条刷新卡 12 秒
+          void refreshStats(false);
           return;
         }
         if (msg?.type === 'setTab' && (msg.tab === 'overview' || msg.tab === 'stats')) {
           state.stats.tab = msg.tab;
           render();
-          if (msg.tab === 'stats' && !state.stats.result && !state.stats.scanBusy) {
-            void refreshStats(false);
+          if (msg.tab === 'stats' && !state.stats.scanBusy) {
+            // 切回统计时若距上次扫描超过 30 秒，做一次增量刷新（缓存命中会很快）
+            const stale = Date.now() - state.stats.lastScanAtMs > 30000;
+            if (!state.stats.result || stale) void refreshStats(false);
           }
+          return;
+        }
+        if (msg?.type === 'refreshStats') {
+          void refreshStats(true);
           return;
         }
         if (
