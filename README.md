@@ -6,6 +6,20 @@
 
 <p align="center">Antigravity IDE 的<b>只读</b>用量看板：状态栏一行动态摘要，侧边栏三张卡片，全部数据取自本机 <code>agy</code> agent hub 的只读 RPC，不碰凭据、不发外部请求。</p>
 
+## 安装
+
+本扩展依赖本机运行的 Antigravity agent hub，**只在 Antigravity IDE 内有效**：装到普通 VS Code 里会一直显示未连接，因为那里没有 `agy` 进程。
+
+1. 打开扩展视图（`Cmd+Shift+X`），搜索 `Antigravity Assistant`，确认发布者为 `apuapufzo`；
+2. 安装后按 `Cmd+Shift+P` → `Developer: Reload Window`；
+3. 活动栏出现 Antigravity Assistant 图标，点开即是面板。
+
+离线安装：
+
+```sh
+antigravity-ide --install-extension antigravity-assistant-<版本>.vsix
+```
+
 ## 能力一览
 
 1. **账号额度** — 接口返回的全部额度分组（如 `Gemini`、`Claude`）逐行展示 5 小时 / 周剩余百分比、进度条与重置倒计时（分组名显示模型简称，去掉了 `Models` 后缀，完整名保留在 tooltip）；工具条「设置」可按分组勾选显示，默认全选，未列出的分组说明当前套餐未提供；
@@ -93,3 +107,7 @@ hub 的端口取自进程命令行 `--hub-port`，CSRF token 依次尝试
 - 速度取**请求级口径**（输出 Token / 总耗时，含首字等待）：步骤被取消/报错、或总耗时 < 0.5 秒时显示 `-`；
   输出 < 50 Token 的短样本照常显示，但悬停会标注样本偏短
 - 思考强度取自模型展示名的括号（如 `Gemini 4 Hydrogen (High)` → `high`）；接口未提供时该列留空
+
+## 许可证
+
+[MIT](LICENSE)

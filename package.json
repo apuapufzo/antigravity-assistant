@@ -3,10 +3,25 @@
   "displayName": "Antigravity Assistant",
   "description": "只读看板：账号额度分组（可勾选）、当前会话上下文构成、最近调用的速度与思考强度。",
   "version": "0.15.1",
-  "publisher": "local",
+  "publisher": "apuapufzo",
   "icon": "media/icon.png",
-  "private": true,
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/apuapufzo/antigravity-assistant.git"
+  },
+  "bugs": {
+    "url": "https://github.com/apuapufzo/antigravity-assistant/issues"
+  },
+  "homepage": "https://github.com/apuapufzo/antigravity-assistant#readme",
+  "keywords": [
+    "antigravity",
+    "quota",
+    "usage",
+    "token",
+    "context",
+    "gemini"
+  ],
   "engines": {
     "vscode": "^1.94.0"
   },

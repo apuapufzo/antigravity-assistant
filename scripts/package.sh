@@ -8,6 +8,7 @@ set -eu
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 VERSION=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/package.json" | head -1)
+PUBLISHER=$(sed -n 's/.*"publisher"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/package.json" | head -1)
 NAME="antigravity-assistant"
 STAGE="$ROOT_DIR/.build/vsix"
 
@@ -38,7 +39,7 @@ cat > "$STAGE/extension.vsixmanifest" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="zh-CN" Id="$NAME" Version="$VERSION" Publisher="local" />
+    <Identity Language="zh-CN" Id="$NAME" Version="$VERSION" Publisher="$PUBLISHER" />
     <DisplayName>Antigravity Assistant</DisplayName>
     <Description xml:space="preserve">只读展示当前账号 Gemini 额度、当前会话上下文占用与最近调用的生成速度。</Description>
     <Tags></Tags>

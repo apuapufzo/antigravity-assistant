@@ -1,0 +1,8 @@
+# vsce / ovsx 打包时排除的文件（发布到 Open VSX 用）
+# 手工打包走 scripts/package.sh，与本文件无关
+.build/**
+scripts/**
+需求文档.md
+*.vsix
+.gitignore
+.vscodeignore
