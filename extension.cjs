@@ -842,7 +842,11 @@ function buildHtml(webview) {
     margin-left: 2px; font-weight: 400; font-size: 9px;
     color: var(--vscode-descriptionForeground);
   }
-  th.ttft, td.ttft { width: 32px; text-align: right; }
+  /* 首字列按「6 个数字宽 + 内边距」自适应：写死 32px 时 4 位数（如 25.7s→777.7s）会被截成 25....  */
+  th.ttft, td.ttft {
+    width: calc(6ch + 12px); text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
   th.cache, td.cache { width: calc(5ch + 12px); text-align: right; font-weight: 600; }
   td.model { font-family: var(--vscode-editor-font-family); white-space: nowrap; }
   td.model .m-name {
