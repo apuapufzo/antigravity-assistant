@@ -764,20 +764,25 @@ function buildStatsPayload(format, nowMs) {
       })),
     })),
     peakText: peak > 0 ? format.formatTokensCompact(peak) : '',
-    models: (result?.models || []).slice(0, 8).map((item, index) => ({
-      model: item.model,
-      outputText: format.formatTokensCompact(item.output),
-      exactText: format.formatTokens(item.output),
-      output: item.output,
-      calls: item.calls,
-      // 与柱状图共用调色板：最近 14 天出现过的模型沿用其固定下标，
-      // 只在更早窗口出现的模型顺延分配，避免与已用颜色撞车
-      colorIndex: modelColorIndex.has(item.model)
-        ? modelColorIndex.get(item.model)
-        : modelColorIndex.size + index,
-      ratio:
-        totals && totals.output > 0 ? item.output / totals.output : 0,
-    })),
+    models: (result?.models || [])
+      // 过滤零 Token 的条目：`MODEL_PLACEHOLDER_M318` 这类内部占位符只有调用次数、
+      // 没有任何 Token 贡献，留在列表里只会把真正的模型挤下去
+      .filter((item) => (item.output || 0) + (item.input || 0) > 0)
+      .slice(0, 8)
+      .map((item, index) => ({
+        model: item.model,
+        outputText: format.formatTokensCompact(item.output),
+        exactText: format.formatTokens(item.output),
+        output: item.output,
+        calls: item.calls,
+        // 与柱状图共用调色板：最近 14 天出现过的模型沿用其固定下标，
+        // 只在更早窗口出现的模型顺延分配，避免与已用颜色撞车
+        colorIndex: modelColorIndex.has(item.model)
+          ? modelColorIndex.get(item.model)
+          : modelColorIndex.size + index,
+        ratio:
+          totals && totals.output > 0 ? item.output / totals.output : 0,
+      })),
   };
 }
 
