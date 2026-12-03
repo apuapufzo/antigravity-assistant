@@ -694,11 +694,16 @@ function buildStatsPayload(format, nowMs) {
     totals: totals
       ? {
           total: totals.input + totals.output,
-          totalText: format.formatTokens(totals.input + totals.output),
-          inputText: format.formatTokens(totals.input),
-          outputText: format.formatTokens(totals.output),
-          cacheText: format.formatTokens(totals.cache),
-          thinkingText: format.formatTokens(totals.thinking),
+          totalText: format.formatTokensCompact(totals.input + totals.output),
+          exactTotal: format.formatTokens(totals.input + totals.output),
+          inputText: format.formatTokensCompact(totals.input),
+          exactInput: format.formatTokens(totals.input),
+          outputText: format.formatTokensCompact(totals.output),
+          exactOutput: format.formatTokens(totals.output),
+          cacheText: format.formatTokensCompact(totals.cache),
+          exactCache: format.formatTokens(totals.cache),
+          thinkingText: format.formatTokensCompact(totals.thinking),
+          exactThinking: format.formatTokens(totals.thinking),
           callsText: String(totals.calls),
           calls: totals.calls,
           cacheRatio:
@@ -713,21 +718,24 @@ function buildStatsPayload(format, nowMs) {
       output: item.output,
       input: item.input,
       total: item.total,
-      totalText: format.formatTokens(item.total),
+      totalText: format.formatTokensCompact(item.total),
+      exactText: format.formatTokens(item.total),
       // 百分比高度：交给前端按容器高度换算，避免在 HTML 里写内联样式
       ratio: peak > 0 ? item.total / peak : 0,
       segments: item.segments.map((seg) => ({
         model: seg.model,
         value: seg.value,
-        valueText: format.formatTokens(seg.value),
+        valueText: format.formatTokensCompact(seg.value),
+        exactText: format.formatTokens(seg.value),
         ratio: item.total > 0 ? seg.value / item.total : 0,
         colorIndex: seg.colorIndex,
       })),
     })),
-    peakText: peak > 0 ? format.formatTokens(peak) : '',
+    peakText: peak > 0 ? format.formatTokensCompact(peak) : '',
     models: (result?.models || []).slice(0, 8).map((item) => ({
       model: item.model,
-      outputText: format.formatTokens(item.output),
+      outputText: format.formatTokensCompact(item.output),
+      exactText: format.formatTokens(item.output),
       output: item.output,
       calls: item.calls,
       ratio:
@@ -1884,6 +1892,12 @@ function buildHtml(webview) {
     setText('stat-thinking', totals ? totals.thinkingText : '--');
     setText('stat-cache', totals ? totals.cacheText : '--');
     setText('stat-calls', totals ? totals.callsText : '--');
+    // 紧凑格式会丢精度，悬停给出精确值
+    $('stat-total').title = totals ? '总计 ' + totals.exactTotal + ' Token' : '';
+    $('stat-input').title = totals ? '输入 ' + totals.exactInput : '';
+    $('stat-output').title = totals ? '输出 ' + totals.exactOutput : '';
+    $('stat-thinking').title = totals ? '其中思考 ' + totals.exactThinking : '';
+    $('stat-cache').title = totals ? '缓存读取 ' + totals.exactCache : '';
 
     const sub = $('stat-sub');
     if (totals) {
@@ -1996,7 +2010,7 @@ function buildHtml(webview) {
 
     const title = document.createElement('div');
     title.className = 'tip-title';
-    title.textContent = day.day + ' · ' + day.totalText;
+    title.textContent = day.day + ' · ' + (day.exactText || day.totalText);
     tip.appendChild(title);
 
     (day.segments || []).forEach((seg) => {
@@ -2008,7 +2022,7 @@ function buildHtml(webview) {
       const name = document.createElement('span');
       name.textContent = seg.model;
       const value = document.createElement('b');
-      value.textContent = seg.valueText;
+      value.textContent = seg.exactText || seg.valueText;
       row.append(dot, name, value);
       tip.appendChild(row);
     });
@@ -2074,6 +2088,7 @@ function buildHtml(webview) {
       const value = document.createElement('span');
       value.className = 'vl';
       value.textContent = item.outputText + ' · ' + item.calls + ' 次';
+      if (item.exactText) value.title = '输出 ' + item.exactText + ' Token';
 
       const track = document.createElement('div');
       track.className = 'track';

@@ -114,6 +114,30 @@ export function formatTokens(value) {
 }
 
 /**
+ * 紧凑 Token 数值（统计页用，避免 6,150,612 这类长串挤占版面）。
+ *
+ * 分级规则：
+ * - `< 10 000`：保持千分位原值（8,540）；
+ * - `< 100 万`：`K`，保留 1 位小数（63.2K、967.5K）；
+ * - `< 10 亿`：`M`，保留 2 位小数并去掉多余的 0（6.15M、12M）；
+ * - 更大：`B`，保留 2 位小数。
+ *
+ * @param {number} value 数值
+ * @returns {string} 形如 `967.5K` / `6.15M` / `1.2B`
+ */
+export function formatTokensCompact(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '-';
+  const abs = Math.abs(num);
+  if (abs < 10000) return num.toLocaleString('en-US');
+  if (abs < 1e6) return `${(num / 1e3).toFixed(1)}K`;
+  if (abs < 1e9) {
+    return `${(num / 1e6).toFixed(2).replace(/\.?0+$/, '')}M`;
+  }
+  return `${(num / 1e9).toFixed(2).replace(/\.?0+$/, '')}B`;
+}
+
+/**
  * 生成速度文本（保留 1 位小数）。
  *
  * @param {number|null} value tok/s
