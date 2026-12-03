@@ -285,6 +285,22 @@ export function summarize(sessions, range) {
   const sortedDays = [...byDay.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const recentFrom = dayKeyOf(Date.now() - 13 * 86400000);
 
+  // 最近 14 天的「天 → 模型」分解，供堆叠柱状图使用
+  const recentDayModels = new Map();
+  for (const item of Object.values(sessions)) {
+    const data = item?.data;
+    if (!data) continue;
+    for (const [model, dayMap] of Object.entries(data.models || {})) {
+      for (const [day, bucket] of Object.entries(dayMap || {})) {
+        if (day < recentFrom) continue;
+        if (!recentDayModels.has(day)) recentDayModels.set(day, {});
+        const dayModels = recentDayModels.get(day);
+        if (!dayModels[model]) dayModels[model] = emptyBucket();
+        mergeBucket(dayModels[model], bucket);
+      }
+    }
+  }
+
   return {
     totals,
     daily: sortedDays
@@ -295,7 +311,11 @@ export function summarize(sessions, range) {
       .sort((a, b) => b.output - a.output),
     recent: sortedDays
       .filter(([day]) => day >= recentFrom)
-      .map(([day, bucket]) => ({ day, ...bucket })),
+      .map(([day, bucket]) => ({
+        day,
+        ...bucket,
+        models: recentDayModels.get(day) || {},
+      })),
   };
 }
 

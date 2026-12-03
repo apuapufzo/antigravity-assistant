@@ -599,6 +599,10 @@ function buildPayload(format) {
       model: row.model || '(未知模型)',
       modelTitle: row.modelDisplay || row.model || '',
       thinkingText: row.thinkingLabel || '',
+      hasSubagent: Boolean(row.hasSubagent),
+      subagentTitle: row.hasSubagent
+        ? '本次执行发起了子代理（invoke_subagent / send_message）。子代理自身的 Token 不计入本会话的调用记录。'
+        : '',
       speedText: (row.isLive && row.speed !== null ? '~' : '') + format.formatSpeed(row.speed),
       speedUnit: row.speed === null ? '' : 'tok/s',
       speedTitle: speedTitleOf(row, format),
@@ -627,6 +631,21 @@ function buildPayload(format) {
 function buildStatsPayload(format, nowMs) {
   const result = state.stats.result;
   const totals = result?.totals || null;
+  // 模型 → 调色板下标：按最近 14 天的用量排序后固定。
+  // 不能只按当前窗口的模型排行分配，否则窗口外出现的模型会拿到 -1、颜色随窗口漂移。
+  const modelTotals = new Map();
+  for (const day of result?.recent || []) {
+    for (const [model, bucket] of Object.entries(day.models || {})) {
+      modelTotals.set(
+        model,
+        (modelTotals.get(model) || 0) + (bucket.output || 0) + (bucket.input || 0)
+      );
+    }
+  }
+  const modelColorIndex = new Map();
+  [...modelTotals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .forEach(([model], index) => modelColorIndex.set(model, index));
   // 图表固定展示最近 14 天（含没有调用的空白日），单日窗口下也能看出趋势
   const recentMap = new Map((result?.recent || []).map((item) => [item.day, item]));
   const chartDays = [];
@@ -639,13 +658,27 @@ function buildStatsPayload(format, nowMs) {
       String(date.getMonth() + 1).padStart(2, '0') +
       '-' +
       String(date.getDate()).padStart(2, '0');
-    const item = recentMap.get(key) || { output: 0, input: 0 };
+    const item = recentMap.get(key) || { output: 0, input: 0, models: {} };
+    const total = (item.output || 0) + (item.input || 0);
+    // 当天按模型拆成堆叠段：颜色按「全局模型排行」固定，跨天保持一致
+    const segments = Object.entries(item.models || {})
+      .map(([model, bucket]) => ({
+        model,
+        value: (bucket.output || 0) + (bucket.input || 0),
+        output: bucket.output || 0,
+        input: bucket.input || 0,
+        calls: bucket.calls || 0,
+        colorIndex: modelColorIndex.get(model) ?? -1,
+      }))
+      .filter((seg) => seg.value > 0)
+      .sort((a, b) => b.value - a.value);
     chartDays.push({
       day: key,
       label: key.slice(5),
       output: item.output,
       input: item.input,
-      total: item.output + item.input,
+      total,
+      segments,
     });
   }
   const peak = chartDays.reduce((max, item) => Math.max(max, item.total), 0);
@@ -680,8 +713,16 @@ function buildStatsPayload(format, nowMs) {
       output: item.output,
       input: item.input,
       total: item.total,
+      totalText: format.formatTokens(item.total),
       // 百分比高度：交给前端按容器高度换算，避免在 HTML 里写内联样式
       ratio: peak > 0 ? item.total / peak : 0,
+      segments: item.segments.map((seg) => ({
+        model: seg.model,
+        value: seg.value,
+        valueText: format.formatTokens(seg.value),
+        ratio: item.total > 0 ? seg.value / item.total : 0,
+        colorIndex: seg.colorIndex,
+      })),
     })),
     peakText: peak > 0 ? format.formatTokens(peak) : '',
     models: (result?.models || []).slice(0, 8).map((item) => ({
@@ -959,12 +1000,42 @@ function buildHtml(webview) {
   }
 
   /* 统计：每日柱状图（SVG，宽度自适应） */
-  .stat-chart { margin-top: 6px; }
-  .stat-chart svg { display: block; width: 100%; height: 84px; }
-  /* 类名不能叫 .bar：额度进度条已有 .bar { width: 52px; height: 5px }，会覆盖 SVG 矩形尺寸 */
-  .stat-chart .chart-bar { fill: var(--vscode-charts-blue, #4e94ce); }
-  .stat-chart .chart-bar.empty { fill: color-mix(in srgb, var(--vscode-charts-blue, #4e94ce) 25%, transparent); }
-  .stat-chart .axis { fill: var(--vscode-descriptionForeground); font-size: 8px; }
+  .stat-chart { margin-top: 8px; }
+  .stat-chart svg { display: block; width: 100%; height: 132px; overflow: visible; }
+  /* 类名不能叫 .bar：额度进度条已有 .bar { width: 52px; height: 5px }，会覆盖 SVG 矩形尺寸。
+     颜色由 JS 通过 style.fill 设定（按模型区分），这里不能写死 fill，否则会盖掉分段色。 */
+  .stat-chart .chart-hit { fill: transparent; }
+  .stat-chart .axis { fill: var(--vscode-descriptionForeground); font-size: 10px; }
+
+  /* 统计：柱状图悬停提示 */
+  .stat-tip {
+    position: fixed; z-index: 40; pointer-events: none;
+    min-width: 120px; max-width: 240px;
+    padding: 6px 8px; border-radius: 6px;
+    background: var(--vscode-editorWidget-background, #202020);
+    border: 1px solid color-mix(in srgb, var(--vscode-foreground, #cccccc) 22%, transparent);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+    font-size: 10px; line-height: 1.55;
+  }
+  .stat-tip .tip-title {
+    font-weight: 600; margin-bottom: 3px;
+    color: var(--vscode-foreground);
+  }
+  .stat-tip .tip-row {
+    display: flex; align-items: center; gap: 5px;
+    color: var(--vscode-descriptionForeground);
+  }
+  .stat-tip .tip-row i {
+    width: 7px; height: 7px; border-radius: 2px; flex: 0 0 auto;
+  }
+  .stat-tip .tip-row span {
+    flex: 1 1 auto; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .stat-tip .tip-row b {
+    font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--vscode-foreground);
+  }
 
   /* 统计：模型排行 */
   .stat-models { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
@@ -1205,6 +1276,7 @@ function buildHtml(webview) {
     display: inline-block; max-width: calc(100% - 34px); vertical-align: bottom;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  td.model.has-sub .m-name { max-width: calc(100% - 50px); }
   td.model .think {
     display: inline-block;
     margin-left: 2px; padding: 0 1px; border-radius: 3px;
@@ -1212,6 +1284,15 @@ function buildHtml(webview) {
     vertical-align: 1px;
     color: var(--vscode-descriptionForeground);
     background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 15%, transparent);
+  }
+  /* 子代理标记：与思考强度徽标同尺寸，用强调色区分 */
+  td.model .subagent {
+    display: inline-block;
+    margin-left: 2px; padding: 0 2px; border-radius: 3px;
+    font-family: var(--vscode-font-family); font-size: 8px; font-weight: 600;
+    vertical-align: 1px;
+    color: var(--vscode-charts-orange, #d18616);
+    background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 22%, transparent);
   }
   td.speed { color: var(--vscode-charts-purple, #b180f0); font-weight: 600; }
   /* 生成中：行首 2px 强调条，替代原来的序号列圆点 */
@@ -1368,10 +1449,13 @@ function buildHtml(webview) {
       <div class="stat-models" id="stat-models"></div>
     </div>
   </div>
+  <div class="stat-tip" id="stat-tip" hidden></div>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
   const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
   const $ = (id) => document.getElementById(id);
+  /** 最近一次柱状图数据：面板宽度变化时按新宽度重绘，避免文字被拉伸 */
+  let lastChart = { days: [], peakText: '' };
 
   /** 上下文构成的分段配色：进度条与图例共用同一数组，保证颜色一一对应 */
   const SEG_PALETTE = ['#4e94ce', '#d18616', '#3fb950', '#bc8cff', '#e5534b', '#39c5cf', '#db6d28', '#768390'];
@@ -1673,7 +1757,7 @@ function buildHtml(webview) {
       const timeText = [row.timeDateText, row.timeClockText].filter(Boolean).join(' ');
       const cells = [
         { cls: 'time', text: timeText, title: row.timeTitle },
-        { cls: 'model', text: row.model, title: row.modelTitle, tag: row.thinkingText },
+        { cls: 'model', text: row.model, title: row.modelTitle, tag: row.thinkingText, sub: row.hasSubagent },
         { cls: 'speed', text: row.speedText, title: row.speedTitle, unit: row.speedUnit },
         { cls: 'ttft', text: row.ttftText },
         { cls: 'cache', text: row.cacheText, title: row.cacheTitle, color: row.cacheColor },
@@ -1704,6 +1788,15 @@ function buildHtml(webview) {
           tag.textContent = cell.tag;
           tag.title = '思考强度：' + cell.tag;
           td.appendChild(tag);
+        }
+        if (cell.sub) {
+          // 子代理标记：该次执行里发起了 invoke_subagent / send_message
+          const sub = document.createElement('span');
+          sub.className = 'subagent';
+          sub.textContent = '子';
+          sub.title = '本次执行发起了子代理';
+          td.appendChild(sub);
+          td.classList.add('has-sub');
         }
         if (cell.title) td.title = cell.title;
         if (cell.color) td.style.color = cell.color;
@@ -1817,6 +1910,7 @@ function buildHtml(webview) {
   function renderStatChart(days, peakText) {
     const box = $('stat-chart');
     const hint = $('stat-chart-hint');
+    lastChart = { days, peakText };
     box.textContent = '';
     if (!days.length) {
       hint.textContent = '无数据';
@@ -1825,35 +1919,60 @@ function buildHtml(webview) {
     hint.textContent = peakText ? '峰值 ' + peakText : '';
 
     const NS = 'http://www.w3.org/2000/svg';
-    const height = 84;
-    const axisH = 12;
+    const height = 132;
+    const axisH = 18;
     const plotH = height - axisH;
-    const width = 300; // viewBox 宽度，实际按容器缩放
+    // viewBox 宽度跟随容器实际宽度：否则 preserveAspectRatio="none" 会把日期文字横向拉扁
+    const width = Math.max(160, Math.round(box.clientWidth || 300));
     const slot = width / days.length;
-    const barW = Math.max(2, Math.min(10, slot * 0.62));
+    const barW = Math.max(6, Math.min(18, slot * 0.66));
 
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
-    svg.setAttribute('preserveAspectRatio', 'none');
 
     days.forEach((day, index) => {
-      const barH = Math.max(day.total > 0 ? 1 : 0, day.ratio * (plotH - 2));
       const x = index * slot + (slot - barW) / 2;
-      const rect = document.createElementNS(NS, 'rect');
-      rect.setAttribute('class', day.total > 0 ? 'chart-bar' : 'chart-bar empty');
-      rect.setAttribute('x', String(x.toFixed(2)));
-      rect.setAttribute('y', String((plotH - barH).toFixed(2)));
-      rect.setAttribute('width', String(barW.toFixed(2)));
-      rect.setAttribute('height', String(barH.toFixed(2)));
-      rect.setAttribute('rx', '1.5');
-      svg.appendChild(rect);
+      // 堆叠：按模型分段自下而上累加，段高与 Token 成正比
+      let accH = 0;
+      const segments = (day.segments || []).filter((seg) => seg.value > 0);
+      if (!segments.length && day.total > 0) {
+        segments.push({ value: day.total, ratio: 1, colorIndex: 0, model: '(未知模型)', valueText: day.totalText });
+      }
+      segments.forEach((seg) => {
+        const segH = (seg.value / Math.max(day.total, 1)) * day.ratio * (plotH - 2);
+        if (segH <= 0) return;
+        const rect = document.createElementNS(NS, 'rect');
+        rect.setAttribute('class', 'chart-bar');
+        rect.setAttribute('x', String(x.toFixed(2)));
+        rect.setAttribute('y', String((plotH - accH - segH).toFixed(2)));
+        rect.setAttribute('width', String(barW.toFixed(2)));
+        rect.setAttribute('height', String(segH.toFixed(2)));
+        // 用 CSSOM 设色：preset attribute 会被同名的 CSS 类规则覆盖
+        rect.style.fill =
+          SEG_PALETTE[((seg.colorIndex % SEG_PALETTE.length) + SEG_PALETTE.length) % SEG_PALETTE.length];
+        // 顶部一段加圆角，其余保持直角，堆叠块之间不留缝
+        svg.appendChild(rect);
+        accH += segH;
+      });
+
+      // 命中区域：整列可悬停，比只悬停细柱好点中
+      const hit = document.createElementNS(NS, 'rect');
+      hit.setAttribute('class', 'chart-hit');
+      hit.setAttribute('x', String((index * slot).toFixed(2)));
+      hit.setAttribute('y', '0');
+      hit.setAttribute('width', String(slot.toFixed(2)));
+      hit.setAttribute('height', String(plotH));
+      hit.addEventListener('mouseenter', (event) => showChartTip(day, event));
+      hit.addEventListener('mousemove', (event) => moveChartTip(event));
+      hit.addEventListener('mouseleave', hideChartTip);
+      svg.appendChild(hit);
 
       // 只在首、中、末标注日期，避免密集重叠
       if (index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) {
         const text = document.createElementNS(NS, 'text');
         text.setAttribute('class', 'axis');
         text.setAttribute('x', String((index * slot + slot / 2).toFixed(2)));
-        text.setAttribute('y', String(height - 1));
+        text.setAttribute('y', String(height - 4));
         text.setAttribute('text-anchor', 'middle');
         text.textContent = day.label;
         svg.appendChild(text);
@@ -1861,6 +1980,70 @@ function buildHtml(webview) {
     });
 
     box.appendChild(svg);
+  }
+
+  /**
+   * 显示柱状图悬停提示。
+   *
+   * @param {object} day 当天数据
+   * @param {MouseEvent} event 鼠标事件
+   * @returns {void}
+   */
+  function showChartTip(day, event) {
+    const tip = $('stat-tip');
+    if (!tip) return;
+    tip.textContent = '';
+
+    const title = document.createElement('div');
+    title.className = 'tip-title';
+    title.textContent = day.day + ' · ' + day.totalText;
+    tip.appendChild(title);
+
+    (day.segments || []).forEach((seg) => {
+      const row = document.createElement('div');
+      row.className = 'tip-row';
+      const dot = document.createElement('i');
+      dot.style.background =
+        SEG_PALETTE[((seg.colorIndex % SEG_PALETTE.length) + SEG_PALETTE.length) % SEG_PALETTE.length];
+      const name = document.createElement('span');
+      name.textContent = seg.model;
+      const value = document.createElement('b');
+      value.textContent = seg.valueText;
+      row.append(dot, name, value);
+      tip.appendChild(row);
+    });
+
+    tip.hidden = false;
+    moveChartTip(event);
+  }
+
+  /**
+   * 跟随鼠标移动提示框，并保证不超出面板边界。
+   *
+   * @param {MouseEvent} event 鼠标事件
+   * @returns {void}
+   */
+  function moveChartTip(event) {
+    const tip = $('stat-tip');
+    if (!tip || tip.hidden) return;
+    const pad = 10;
+    const rect = tip.getBoundingClientRect();
+    let left = event.clientX + 12;
+    let top = event.clientY - rect.height - 8;
+    if (left + rect.width > window.innerWidth - pad) left = window.innerWidth - rect.width - pad;
+    if (top < pad) top = event.clientY + 14;
+    tip.style.left = Math.max(pad, left) + 'px';
+    tip.style.top = Math.max(pad, top) + 'px';
+  }
+
+  /**
+   * 隐藏柱状图提示。
+   *
+   * @returns {void}
+   */
+  function hideChartTip() {
+    const tip = $('stat-tip');
+    if (tip) tip.hidden = true;
   }
 
   /**
@@ -1909,6 +2092,16 @@ function buildHtml(webview) {
     const msg = event.data;
     if (!msg || msg.type !== 'state') return;
     render(msg.payload || {});
+  });
+
+  // 面板宽度变化时重绘柱状图（viewBox 依赖实际宽度）
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (!lastChart.days.length) return;
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      renderStatChart(lastChart.days, lastChart.peakText);
+    }, 120);
   });
 
   /**

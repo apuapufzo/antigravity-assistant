@@ -172,7 +172,15 @@ export async function fetchStepTimes(cascadeId, timeoutMs = 15000) {
     // CLEARED 是「轨迹被清理」而非「生成未完成」，仍需原始生成结束时间
     const endMs = Date.parse(metadata.finishedGeneratingAt || metadata.completedAt || '') || 0;
     if (startMs > 0) times.set(index, startMs);
-    meta.set(index, { startMs, endMs, status: String(step?.status || '') });
+    meta.set(index, {
+      startMs,
+      endMs,
+      status: String(step?.status || ''),
+      // 子代理判断依据：`CORTEX_STEP_TYPE_INVOKE_SUBAGENT` 或 `send_message` 工具调用
+      type: String(step?.type || ''),
+      tool: String(metadata.toolCall?.name || ''),
+      executionId: String(metadata.executionId || ''),
+    });
   });
   return { times, meta, totalSteps: Number(raw?.numTotalSteps) || steps.length };
 }
@@ -339,6 +347,17 @@ export function buildRows(entries, stepInfo, options = {}) {
   const legacyMap = stepInfo instanceof Map;
   const times = legacyMap ? stepInfo : (stepInfo?.times instanceof Map ? stepInfo.times : new Map());
   const meta = legacyMap || !(stepInfo?.meta instanceof Map) ? new Map() : stepInfo.meta;
+  // 发起过子代理的执行器：这些 executionId 下的调用行标注「含子代理」
+  const subagentExecs = new Set();
+  for (const stepMeta of meta.values()) {
+    if (
+      stepMeta?.type === 'CORTEX_STEP_TYPE_INVOKE_SUBAGENT' ||
+      stepMeta?.tool === 'invoke_subagent' ||
+      stepMeta?.tool === 'send_message'
+    ) {
+      if (stepMeta.executionId) subagentExecs.add(stepMeta.executionId);
+    }
+  }
   const rows = [];
 
   for (const entry of entries) {
@@ -379,6 +398,9 @@ export function buildRows(entries, stepInfo, options = {}) {
         ? (stepMeta.endMs - stepMeta.startMs) / 1000
         : null,
       status: stepMeta?.status || '',
+      // 该次调用所属执行器是否发起过子代理（子代理自身的调用不在本会话的元数据里，
+      // 只能用「本次执行发起过子代理」作为可得的近似信号）
+      hasSubagent: Boolean(stepMeta?.executionId && subagentExecs.has(stepMeta.executionId)),
       ttftSec: entry.ttftSec,
       outputTokens: entry.outputTokens,
       streamingSec: entry.streamingSec,
