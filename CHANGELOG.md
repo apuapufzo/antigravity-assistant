@@ -2,6 +2,11 @@
 
 本文件记录用户可感知的变更。版本号与 `package.json` 的 `version` 保持一致。
 
+## 0.18.4
+
+- 扩展分类由 `Other` 改为 `AI` / `Chat`，在 Open VSX 的 AI、Chat 分类下可见，不再淹没在 Other 里。
+- 正式发布到 Open VSX：可在 Antigravity IDE 扩展视图搜索 `Antigravity Assistant`（发布者 `apuapufzo`）直接安装，无需手动下载 vsix。
+
 ## 0.18.3
 
 - 「按模型」进度条由 4px 加高到 7px、圆角 2px → 4px，与上下文进度条保持一致。

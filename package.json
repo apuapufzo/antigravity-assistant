@@ -2,7 +2,7 @@
   "name": "antigravity-assistant",
   "displayName": "Antigravity Assistant",
   "description": "只读看板：账号额度分组（可勾选）、当前会话上下文构成、最近调用的速度与思考强度。",
-  "version": "0.18.3",
+  "version": "0.18.4",
   "publisher": "apuapufzo",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -26,7 +26,8 @@
     "vscode": "^1.94.0"
   },
   "categories": [
-    "Other"
+    "AI",
+    "Chat"
   ],
   "main": "./extension.cjs",
   "activationEvents": [

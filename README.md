@@ -8,6 +8,8 @@
 
 ## 安装
 
+扩展市场地址：<https://open-vsx.org/extension/apuapufzo/antigravity-assistant>
+
 本扩展依赖本机运行的 Antigravity agent hub，**只在 Antigravity IDE 内有效**：装到普通 VS Code 里会一直显示未连接，因为那里没有 `agy` 进程。
 
 1. 打开扩展视图（`Cmd+Shift+X`），搜索 `Antigravity Assistant`，确认发布者为 `apuapufzo`；
