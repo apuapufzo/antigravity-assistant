@@ -80,14 +80,16 @@ export function cacheLevelOf(ratio) {
 }
 
 /**
- * 缓存命中率文本。
+ * 缓存命中率文本（保留 1 位小数）。
+ *
+ * 整数百分比会把 94.2% 和 94.8% 都显示成 94%，缓存列因此看不出细微差别。
  *
  * @param {number|null} ratio 命中率
- * @returns {string} 形如 `99%`，无数据时 `--`
+ * @returns {string} 形如 `99.0%`，无数据时 `--`
  */
 export function cachePercentText(ratio) {
   if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return '--';
-  return `${Math.round(ratio * 100)}%`;
+  return `${(ratio * 100).toFixed(1)}%`;
 }
 
 /**

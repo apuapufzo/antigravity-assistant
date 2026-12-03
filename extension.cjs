@@ -1315,7 +1315,11 @@ function buildHtml(webview) {
     width: calc(6ch + 12px); text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  th.cache, td.cache { width: calc(5ch + 12px); text-align: right; font-weight: 600; }
+  /* 缓存列按「6 个数字宽 + 内边距」：一位小数后最长是 100.0%，写死像素会在换字体时截断 */
+  th.cache, td.cache {
+    width: calc(6ch + 18px); text-align: right; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
   td.model { font-family: var(--vscode-editor-font-family); white-space: nowrap; }
   td.model .m-name {
     display: inline-block; max-width: calc(100% - 34px); vertical-align: bottom;
