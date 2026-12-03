@@ -4,7 +4,7 @@
 
 <h1 align="center">Antigravity Assistant（AGA）</h1>
 
-<p align="center">Antigravity IDE 的<b>只读</b>用量看板：状态栏一行动态摘要，侧边栏三张卡片，<br>全部数据取自本机 <code>agy</code> agent hub 的只读 RPC，不碰凭据、不发外部请求。</p>
+<p align="center">Antigravity IDE 的<b>只读</b>用量看板：状态栏一行动态摘要，侧边栏三张卡片，全部数据取自本机 <code>agy</code> agent hub 的只读 RPC，不碰凭据、不发外部请求。</p>
 
 ## 能力一览
 
