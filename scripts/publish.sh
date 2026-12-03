@@ -16,7 +16,13 @@ set -eu
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT_DIR"
 
-J() { ~/.nvm/versions/node/v22.23.4/bin/node -p "require('./package.json').$1"; }
+# 终端里没有 node/npx（例如未加载 nvm）时，回落到本机已知路径
+if ! command -v npx >/dev/null 2>&1; then
+  export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH"
+fi
+NODE_BIN=$(command -v node)
+
+J() { "$NODE_BIN" -p "require('./package.json').$1"; }
 
 NAME=$(J name)
 VERSION=$(J version)
