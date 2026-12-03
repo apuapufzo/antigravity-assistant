@@ -50,6 +50,8 @@ const state = {
   lastContextAttemptMs: 0,
   quotaInFlight: false,
   contextInFlight: false,
+  /** 用户点「会话刷新」时的进行中标记，用于按钮态与防重入 */
+  sessionRefreshing: false,
   diag: { quotaMs: 0, contextMs: 0, hubPort: 0 },
   stats: {
     /** 面板顶部的 tab：overview（概览）或 stats（统计） */
@@ -411,6 +413,35 @@ async function setStatsWindow(window) {
 }
 
 /**
+ * 强制重新识别当前会话并拉取最新上下文。
+ *
+ * 与定时刷新不同：这里会清空元数据缓存，即使 `stepCount` / `lastModifiedTime`
+ * 没有变化也重新拉取，用于「面板显示的不是我刚打开的会话」这类手动纠偏。
+ *
+ * @returns {Promise<void>}
+ */
+async function refreshSessionNow() {
+  if (state.sessionRefreshing) return;
+  state.sessionRefreshing = true;
+  render();
+  try {
+    // 已有刷新在跑时先等它结束，避免并发向 hub 发重复请求
+    const started = Date.now();
+    while (state.contextInFlight && Date.now() - started < 3000) {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+    metaCache.cascadeId = '';
+    metaCache.totalSteps = -1;
+    metaCache.lastModifiedMs = 0;
+    state.lastContextAttemptMs = 0;
+    await refreshContext();
+  } finally {
+    state.sessionRefreshing = false;
+  }
+  render();
+}
+
+/**
  * 更新状态栏并推送面板数据。
  *
  * @returns {void}
@@ -576,9 +607,9 @@ function buildPayload(format) {
           segments: state.context.breakdown.groups.slice(0, 8).map((group) => ({
             name: group.name,
             tokens: group.numTokens,
-            width: state.context.breakdown.total
-              ? (group.numTokens / state.context.breakdown.total) * 100
-              : 0,
+            // 分母用上下文上限而不是已用总量：分段只占左侧已用部分，
+            // 右侧留空即「剩余可用」，与参考图一致
+            width: state.context.max > 0 ? (group.numTokens / state.context.max) * 100 : 0,
             text: format.formatTokens(group.numTokens),
           })),
           base: state.base
@@ -617,6 +648,7 @@ function buildPayload(format) {
     })),
     error: state.error,
     hubReady: state.hubReady,
+    sessionRefreshing: Boolean(state.sessionRefreshing),
     stats: buildStatsPayload(format, nowMs),
   };
 }
@@ -1086,6 +1118,11 @@ function buildHtml(webview) {
     color: var(--vscode-textLink-foreground); cursor: pointer;
   }
   .link-btn:hover { background: var(--vscode-toolbar-hoverBackground, rgba(128,128,128,0.2)); }
+  .link-btn:disabled {
+    color: var(--vscode-descriptionForeground);
+    cursor: default;
+    background: transparent;
+  }
 
   .card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 9px; }
   .email { font-weight: 600; font-size: 13px; }
@@ -1370,6 +1407,7 @@ function buildHtml(webview) {
       <span class="title-actions">
         <button class="link-btn" id="copy-session" title="复制会话名称、ID 与本机目录">复制</button>
         <button class="link-btn" id="pick">切换</button>
+        <button class="link-btn" id="refresh-session" title="重新读取当前打开的会话并刷新上下文">刷新</button>
       </span>
     </div>
     <div class="conv-line">
@@ -1716,10 +1754,15 @@ function buildHtml(webview) {
 
     bar.innerHTML = '';
     legend.textContent = '';
+    let usedPct = 0;
     (ctx.segments || []).forEach((seg, i) => {
+      if (usedPct >= 100) return;
       const color = SEG_PALETTE[i % SEG_PALETTE.length];
       const el = document.createElement('i');
-      el.style.width = Math.max(0.5, seg.width) + '%';
+      // 分段宽度之和不超过 100%，剩余部分露出轨道底色即「可用余量」
+      const width = Math.min(Math.max(0.5, seg.width), 100 - usedPct);
+      usedPct += width;
+      el.style.width = width + '%';
       el.style.background = color;
       el.title = seg.name + '：' + seg.text + ' tokens';
       bar.appendChild(el);
@@ -1838,6 +1881,21 @@ function buildHtml(webview) {
     renderSettings(payload);
     renderTabs(payload);
     renderStats(payload);
+    renderSessionRefresh(payload);
+  }
+
+  /**
+   * 更新「会话刷新」按钮的忙碌态。
+   *
+   * @param {object} payload 面板载荷
+   * @returns {void}
+   */
+  function renderSessionRefresh(payload) {
+    const btn = $('refresh-session');
+    if (!btn) return;
+    const busy = Boolean(payload.sessionRefreshing);
+    btn.disabled = busy;
+    btn.textContent = busy ? '刷新中' : '刷新';
   }
 
   /**
@@ -2153,6 +2211,7 @@ function buildHtml(webview) {
   });
   $('privacy').addEventListener('click', () => vscode.postMessage({ type: 'togglePrivacy' }));
   $('pick').addEventListener('click', () => vscode.postMessage({ type: 'pick' }));
+  $('refresh-session').addEventListener('click', () => vscode.postMessage({ type: 'refreshSession' }));
   $('copy-session').addEventListener('click', () => vscode.postMessage({ type: 'copySession' }));
   $('settings').addEventListener('click', (event) => {
     event.stopPropagation();
@@ -2387,6 +2446,10 @@ function activate(context) {
         }
         if (msg?.type === 'pick') {
           void pickConversationCommand();
+        }
+        if (msg?.type === 'refreshSession') {
+          void refreshSessionNow();
+          return;
         }
         if (msg?.type === 'togglePrivacy') {
           void togglePrivacy();
