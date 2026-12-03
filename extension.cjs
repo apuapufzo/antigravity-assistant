@@ -51,6 +51,28 @@ const state = {
   quotaInFlight: false,
   contextInFlight: false,
   diag: { quotaMs: 0, contextMs: 0, hubPort: 0 },
+  stats: {
+    /** 面板顶部的 tab：overview（概览）或 stats（统计） */
+    tab: 'overview',
+    /** 当前统计时间窗 */
+    window: 'today',
+    /** 会话级聚合缓存：{ [id]: { mtimeMs, data } } */
+    sessions: {},
+    /** 正在扫描的进度，null 表示空闲 */
+    scanning: null,
+    /** 当前窗口的汇总结果 */
+    result: null,
+    /** 扫描完成时间 */
+    lastScanAtMs: 0,
+    /** 统计错误信息 */
+    error: null,
+    /** 是否已从磁盘载入缓存 */
+    cacheLoaded: false,
+    /** 扫描是否进行中（避免重入） */
+    scanBusy: false,
+    /** 上次扫描失败的会话数 */
+    lastFailed: 0,
+  },
 };
 
 /** 逐次调用元数据缓存（按会话与步骤指纹失效） */
@@ -75,8 +97,16 @@ function getMods() {
       import('./src/context.mjs'),
       import('./src/picker.mjs'),
       import('./src/format.mjs'),
+      import('./src/stats.mjs'),
     ])
-      .then(([hub, quota, context, picker, format]) => ({ hub, quota, context, picker, format }))
+      .then(([hub, quota, context, picker, format, stats]) => ({
+        hub,
+        quota,
+        context,
+        picker,
+        format,
+        stats,
+      }))
       .catch((err) => {
         modsPromise = null;
         throw err;
@@ -253,6 +283,131 @@ async function refreshContext() {
     state.contextInFlight = false;
   }
   render();
+}
+
+/**
+ * 统计缓存的磁盘文件位置。
+ *
+ * 只写扩展自己的 globalStorage 目录，不碰 IDE 的 state.vscdb。
+ *
+ * @returns {vscode.Uri|null} 文件 URI，扩展上下文缺失时为 null
+ */
+function statsCacheUri() {
+  if (!extensionContext?.globalStorageUri) return null;
+  return vscode.Uri.joinPath(extensionContext.globalStorageUri, 'stats-cache.json');
+}
+
+/**
+ * 从磁盘载入统计缓存。
+ *
+ * @returns {Promise<void>}
+ */
+async function loadStatsCache() {
+  if (state.stats.cacheLoaded) return;
+  state.stats.cacheLoaded = true;
+  const uri = statsCacheUri();
+  if (!uri) return;
+  try {
+    const raw = await vscode.workspace.fs.readFile(uri);
+    const parsed = JSON.parse(Buffer.from(raw).toString('utf8'));
+    if (parsed?.version === 1 && parsed.sessions && typeof parsed.sessions === 'object') {
+      state.stats.sessions = parsed.sessions;
+    }
+  } catch {
+    // 首次运行没有缓存文件，属正常情况
+  }
+}
+
+/**
+ * 把统计缓存写回磁盘。
+ *
+ * @returns {Promise<void>}
+ */
+async function saveStatsCache() {
+  const uri = statsCacheUri();
+  if (!uri) return;
+  try {
+    const body = JSON.stringify({ version: 1, sessions: state.stats.sessions });
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(body, 'utf8'));
+  } catch {
+    // 写盘失败不影响界面展示
+  }
+}
+
+/**
+ * 重新扫描历史会话并汇总当前时间窗。
+ *
+ * 流程：先用已有缓存出结果（瞬时），再在后台增量扫描磁盘上的会话，
+ * 扫描过程中通过进度回调刷新界面，完成后落盘缓存。
+ *
+ * @param {boolean} [force=false] 忽略缓存，全部重扫
+ * @returns {Promise<void>}
+ */
+async function refreshStats(force = false) {
+  if (state.stats.scanBusy) return;
+  state.stats.scanBusy = true;
+  try {
+    const { stats } = await getMods();
+    await loadStatsCache();
+
+    const range = stats.windowRange(state.stats.window);
+    // 先用现有缓存给出结果，避免切换时间窗时白屏
+    if (!state.stats.result) {
+      state.stats.result = stats.summarize(state.stats.sessions, range);
+    }
+
+    const cache = force ? {} : state.stats.sessions;
+    // 始终覆盖全部历史会话：时间窗只影响汇总，不影响扫描范围。
+    // 否则切到「今天」时只会扫今天写过的会话，历史趋势图会缺天。
+    const sinceMs = 0;
+    let lastRenderAt = 0;
+
+    const collected = await stats.collectAll({
+      cache,
+      sinceMs,
+      onProgress: (done, total) => {
+        state.stats.scanning = { done, total };
+        const now = Date.now();
+        // 进度刷新节流，避免每扫一个会话就重绘整个面板
+        if (now - lastRenderAt > 250 || done === total) {
+          lastRenderAt = now;
+          render();
+        }
+      },
+    });
+
+    state.stats.sessions = collected.sessions;
+    state.stats.scanning = null;
+    state.stats.result = stats.summarize(collected.sessions, stats.windowRange(state.stats.window));
+    state.stats.lastScanAtMs = Date.now();
+    state.stats.error = null;
+    state.stats.lastFailed = collected.failed;
+    await saveStatsCache();
+  } catch (err) {
+    state.stats.error = String(err && err.message ? err.message : err);
+    state.stats.scanning = null;
+  } finally {
+    state.stats.scanBusy = false;
+  }
+  render();
+}
+
+/**
+ * 切换统计时间窗并重算汇总。
+ *
+ * @param {'today'|'7d'|'30d'|'all'} window 目标时间窗
+ * @returns {Promise<void>}
+ */
+async function setStatsWindow(window) {
+  state.stats.window = window;
+  try {
+    const { stats } = await getMods();
+    state.stats.result = stats.summarize(state.stats.sessions, stats.windowRange(window));
+  } catch {
+    state.stats.result = null;
+  }
+  render();
+  void refreshStats(false);
 }
 
 /**
@@ -458,6 +613,85 @@ function buildPayload(format) {
     })),
     error: state.error,
     hubReady: state.hubReady,
+    stats: buildStatsPayload(format, nowMs),
+  };
+}
+
+/**
+ * 组装统计 tab 的载荷。
+ *
+ * @param {object} format 格式化模块
+ * @param {number} nowMs 当前时间戳
+ * @returns {object} 统计载荷
+ */
+function buildStatsPayload(format, nowMs) {
+  const result = state.stats.result;
+  const totals = result?.totals || null;
+  // 图表固定展示最近 14 天（含没有调用的空白日），单日窗口下也能看出趋势
+  const recentMap = new Map((result?.recent || []).map((item) => [item.day, item]));
+  const chartDays = [];
+  for (let i = 13; i >= 0; i -= 1) {
+    const ms = nowMs - i * 86400000;
+    const date = new Date(ms);
+    const key =
+      date.getFullYear() +
+      '-' +
+      String(date.getMonth() + 1).padStart(2, '0') +
+      '-' +
+      String(date.getDate()).padStart(2, '0');
+    const item = recentMap.get(key) || { output: 0, input: 0 };
+    chartDays.push({
+      day: key,
+      label: key.slice(5),
+      output: item.output,
+      input: item.input,
+      total: item.output + item.input,
+    });
+  }
+  const peak = chartDays.reduce((max, item) => Math.max(max, item.total), 0);
+
+  return {
+    tab: state.stats.tab,
+    window: state.stats.window,
+    scanning: state.stats.scanning,
+    error: state.stats.error,
+    updatedText: state.stats.lastScanAtMs
+      ? format.relativeText(state.stats.lastScanAtMs, nowMs)
+      : '',
+    totals: totals
+      ? {
+          total: totals.input + totals.output,
+          totalText: format.formatTokens(totals.input + totals.output),
+          inputText: format.formatTokens(totals.input),
+          outputText: format.formatTokens(totals.output),
+          cacheText: format.formatTokens(totals.cache),
+          thinkingText: format.formatTokens(totals.thinking),
+          callsText: String(totals.calls),
+          calls: totals.calls,
+          cacheRatio:
+            totals.input + totals.cache > 0
+              ? totals.cache / (totals.input + totals.cache)
+              : null,
+        }
+      : null,
+    daily: chartDays.map((item) => ({
+      day: item.day,
+      label: item.label,
+      output: item.output,
+      input: item.input,
+      total: item.total,
+      // 百分比高度：交给前端按容器高度换算，避免在 HTML 里写内联样式
+      ratio: peak > 0 ? item.total / peak : 0,
+    })),
+    peakText: peak > 0 ? format.formatTokens(peak) : '',
+    models: (result?.models || []).slice(0, 8).map((item) => ({
+      model: item.model,
+      outputText: format.formatTokens(item.output),
+      output: item.output,
+      calls: item.calls,
+      ratio:
+        totals && totals.output > 0 ? item.output / totals.output : 0,
+    })),
   };
 }
 
@@ -636,6 +870,124 @@ function buildHtml(webview) {
   .table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
   .table-wrap thead th { position: sticky; top: 0; z-index: 1; background: var(--card-bg); }
   .card.accent { border-left: 2px solid var(--vscode-focusBorder, #007acc); }
+
+  /* 顶部 tab：概览 / 统计 */
+  .tabs {
+    flex: 0 0 auto;
+    display: flex; gap: 2px;
+    padding: 0 10px;
+    border-bottom: 1px solid var(--vscode-panel-border);
+    background: var(--vscode-sideBar-background);
+  }
+  .tab {
+    appearance: none; background: transparent;
+    border: none; border-bottom: 2px solid transparent;
+    color: var(--vscode-descriptionForeground);
+    font-family: inherit; font-size: 11px; font-weight: 600;
+    padding: 7px 10px 6px; cursor: pointer;
+  }
+  .tab:hover { color: var(--vscode-foreground); }
+  .tab.active {
+    color: var(--vscode-foreground);
+    border-bottom-color: var(--vscode-focusBorder, #007acc);
+  }
+  #overview-view {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+  }
+  #stats-view {
+    flex: 1 1 auto; min-height: 0;
+    display: flex; flex-direction: column;
+    overflow: auto;
+  }
+  #overview-view[hidden], #stats-view[hidden] { display: none; }
+
+  /* 统计：时间窗切换 */
+  .stat-range {
+    flex: 0 0 auto;
+    display: flex; gap: 6px; align-items: center;
+    padding: 9px 10px 4px;
+  }
+  .chip {
+    appearance: none; background: transparent;
+    border: 1px solid color-mix(in srgb, var(--vscode-foreground, #cccccc) 22%, transparent);
+    border-radius: 999px;
+    color: var(--vscode-descriptionForeground);
+    font-family: inherit; font-size: 10px;
+    padding: 3px 10px; cursor: pointer;
+  }
+  .chip:hover { color: var(--vscode-foreground); }
+  .chip.active {
+    color: var(--vscode-foreground);
+    border-color: color-mix(in srgb, var(--vscode-foreground, #cccccc) 55%, transparent);
+    background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 12%, transparent);
+  }
+  .stat-scan {
+    flex: 0 0 auto;
+    margin: 2px 10px 0; font-size: 10px; line-height: 1.5;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  /* 统计：总量卡 */
+  .stat-total {
+    font-size: 26px; font-weight: 700; line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat-total-label {
+    margin-top: 2px; font-size: 10px;
+    color: var(--vscode-descriptionForeground);
+  }
+  .stat-sub {
+    margin-top: 6px; font-size: 10px; line-height: 1.5;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  /* 统计：指标网格 */
+  .stat-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+    gap: 8px 6px;
+  }
+  .stat-cell { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+  .stat-cell .stat-v {
+    font-size: 12px; font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .stat-cell em {
+    font-style: normal; font-size: 9px;
+    color: var(--vscode-descriptionForeground);
+  }
+
+  /* 统计：每日柱状图（SVG，宽度自适应） */
+  .stat-chart { margin-top: 6px; }
+  .stat-chart svg { display: block; width: 100%; height: 84px; }
+  /* 类名不能叫 .bar：额度进度条已有 .bar { width: 52px; height: 5px }，会覆盖 SVG 矩形尺寸 */
+  .stat-chart .chart-bar { fill: var(--vscode-charts-blue, #4e94ce); }
+  .stat-chart .chart-bar.empty { fill: color-mix(in srgb, var(--vscode-charts-blue, #4e94ce) 25%, transparent); }
+  .stat-chart .axis { fill: var(--vscode-descriptionForeground); font-size: 8px; }
+
+  /* 统计：模型排行 */
+  .stat-models { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+  .stat-model {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 8px; align-items: center;
+  }
+  .stat-model .nm {
+    font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .stat-model .vl {
+    font-size: 10px; font-variant-numeric: tabular-nums;
+    color: var(--vscode-descriptionForeground);
+  }
+  .stat-model .track {
+    grid-column: 1 / -1; height: 4px; border-radius: 2px;
+    background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 12%, transparent);
+    overflow: hidden;
+  }
+  .stat-model .fill {
+    height: 100%; border-radius: 2px;
+    background: var(--vscode-charts-blue, #4e94ce);
+  }
   /* 可折叠卡片：整卡可点，交互子元素保持自身指针 */
   .card.collapsible { cursor: pointer; transition: border-color 0.12s ease; }
   .card.collapsible:hover { border-color: color-mix(in srgb, var(--vscode-foreground, #cccccc) 28%, transparent); }
@@ -902,6 +1254,12 @@ function buildHtml(webview) {
     <div class="settings-hint" id="settings-hint">默认全部勾选；未列出的分组表示当前套餐未提供。</div>
   </div>
 
+  <div class="tabs">
+    <button class="tab active" id="tab-overview" data-tab="overview">概览</button>
+    <button class="tab" id="tab-stats" data-tab="stats">统计</button>
+  </div>
+
+  <div id="overview-view">
   <div class="card accent collapsible" id="account-card">
     <div class="card-head">
       <span class="email" id="email">未登录</span>
@@ -969,6 +1327,46 @@ function buildHtml(webview) {
       </table>
     </div>
     <div class="empty" id="rows-empty"></div>
+  </div>
+  </div>
+
+  <div id="stats-view" hidden>
+    <div class="stat-range">
+      <button class="chip active" data-window="today">今天</button>
+      <button class="chip" data-window="7d">7 天</button>
+      <button class="chip" data-window="30d">30 天</button>
+      <button class="chip" data-window="all">全部</button>
+    </div>
+    <div class="stat-scan" id="stat-scan" hidden></div>
+
+    <div class="card stat-total-card">
+      <div class="stat-total" id="stat-total">--</div>
+      <div class="stat-total-label">总 Token（输入 + 输出）</div>
+      <div class="stat-sub" id="stat-sub"></div>
+    </div>
+
+    <div class="card">
+      <div class="stat-grid">
+        <div class="stat-cell"><span class="stat-v" id="stat-input">--</span><em>输入</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-output">--</span><em>输出</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-thinking">--</span><em>其中思考</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-cache">--</span><em>缓存读取</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-calls">--</span><em>调用次数</em></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>最近 14 天</span>
+        <span class="muted" id="stat-chart-hint"></span>
+      </div>
+      <div class="stat-chart" id="stat-chart"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>按模型</span></div>
+      <div class="stat-models" id="stat-models"></div>
+    </div>
   </div>
 <script nonce="${nonce}">
   const vscode = acquireVsCodeApi();
@@ -1337,6 +1735,174 @@ function buildHtml(webview) {
     renderContext(payload);
     renderRows(payload);
     renderSettings(payload);
+    renderTabs(payload);
+    renderStats(payload);
+  }
+
+  /**
+   * 切换「概览 / 统计」两个 tab。
+   *
+   * @param {object} payload 面板载荷
+   * @returns {void}
+   */
+  function renderTabs(payload) {
+    const tab = (payload.stats && payload.stats.tab) === 'stats' ? 'stats' : 'overview';
+    $('overview-view').hidden = tab !== 'overview';
+    $('stats-view').hidden = tab !== 'stats';
+    $('tab-overview').classList.toggle('active', tab === 'overview');
+    $('tab-stats').classList.toggle('active', tab === 'stats');
+  }
+
+  /**
+   * 渲染统计视图：总量、指标网格、每日柱状图、模型排行。
+   *
+   * 图表用 SVG 元素绘制——CSP 只放行带 nonce 的 <style> 与 CSSOM，
+   * HTML 字符串里的内联 style 会被丢弃，因此所有动态尺寸都走元素属性或 style 赋值。
+   *
+   * @param {object} payload 面板载荷
+   * @returns {void}
+   */
+  function renderStats(payload) {
+    const stats = payload.stats || {};
+    const totals = stats.totals || null;
+
+    // 时间窗按钮
+    document.querySelectorAll('.chip[data-window]').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.window === stats.window);
+    });
+
+    // 扫描进度
+    const scan = $('stat-scan');
+    if (stats.scanning) {
+      scan.hidden = false;
+      scan.textContent =
+        '正在统计历史会话 ' + stats.scanning.done + '/' + stats.scanning.total + '…';
+    } else if (stats.error) {
+      scan.hidden = false;
+      scan.textContent = '统计失败：' + stats.error;
+    } else {
+      scan.hidden = true;
+      scan.textContent = '';
+    }
+
+    setText('stat-total', totals ? totals.totalText : '--');
+    setText('stat-input', totals ? totals.inputText : '--');
+    setText('stat-output', totals ? totals.outputText : '--');
+    setText('stat-thinking', totals ? totals.thinkingText : '--');
+    setText('stat-cache', totals ? totals.cacheText : '--');
+    setText('stat-calls', totals ? totals.callsText : '--');
+
+    const sub = $('stat-sub');
+    if (totals) {
+      const cacheRate = totals.cacheRatio === null
+        ? '无缓存数据'
+        : '缓存命中 ' + (totals.cacheRatio * 100).toFixed(0) + '%';
+      const updated = stats.updatedText ? ' · ' + stats.updatedText : '';
+      sub.textContent = totals.callsText + ' 次调用 · ' + cacheRate + updated;
+    } else {
+      sub.textContent = '暂无数据';
+    }
+
+    renderStatChart(stats.daily || [], stats.peakText || '');
+    renderStatModels(stats.models || []);
+  }
+
+  /**
+   * 绘制每日柱状图。
+   *
+   * @param {Array<{ label: string, ratio: number, total: number }>} days 每日数据
+   * @param {string} peakText 峰值文本
+   * @returns {void}
+   */
+  function renderStatChart(days, peakText) {
+    const box = $('stat-chart');
+    const hint = $('stat-chart-hint');
+    box.textContent = '';
+    if (!days.length) {
+      hint.textContent = '无数据';
+      return;
+    }
+    hint.textContent = peakText ? '峰值 ' + peakText : '';
+
+    const NS = 'http://www.w3.org/2000/svg';
+    const height = 84;
+    const axisH = 12;
+    const plotH = height - axisH;
+    const width = 300; // viewBox 宽度，实际按容器缩放
+    const slot = width / days.length;
+    const barW = Math.max(2, Math.min(10, slot * 0.62));
+
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+    svg.setAttribute('preserveAspectRatio', 'none');
+
+    days.forEach((day, index) => {
+      const barH = Math.max(day.total > 0 ? 1 : 0, day.ratio * (plotH - 2));
+      const x = index * slot + (slot - barW) / 2;
+      const rect = document.createElementNS(NS, 'rect');
+      rect.setAttribute('class', day.total > 0 ? 'chart-bar' : 'chart-bar empty');
+      rect.setAttribute('x', String(x.toFixed(2)));
+      rect.setAttribute('y', String((plotH - barH).toFixed(2)));
+      rect.setAttribute('width', String(barW.toFixed(2)));
+      rect.setAttribute('height', String(barH.toFixed(2)));
+      rect.setAttribute('rx', '1.5');
+      svg.appendChild(rect);
+
+      // 只在首、中、末标注日期，避免密集重叠
+      if (index === 0 || index === days.length - 1 || index === Math.floor(days.length / 2)) {
+        const text = document.createElementNS(NS, 'text');
+        text.setAttribute('class', 'axis');
+        text.setAttribute('x', String((index * slot + slot / 2).toFixed(2)));
+        text.setAttribute('y', String(height - 1));
+        text.setAttribute('text-anchor', 'middle');
+        text.textContent = day.label;
+        svg.appendChild(text);
+      }
+    });
+
+    box.appendChild(svg);
+  }
+
+  /**
+   * 渲染按模型的输出 Token 排行。
+   *
+   * @param {Array<{ model: string, outputText: string, calls: number, ratio: number }>} models 模型数据
+   * @returns {void}
+   */
+  function renderStatModels(models) {
+    const box = $('stat-models');
+    box.textContent = '';
+    if (!models.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = '暂无数据';
+      box.appendChild(empty);
+      return;
+    }
+    for (const item of models) {
+      const row = document.createElement('div');
+      row.className = 'stat-model';
+
+      const name = document.createElement('span');
+      name.className = 'nm';
+      name.textContent = item.model;
+      name.title = item.model;
+
+      const value = document.createElement('span');
+      value.className = 'vl';
+      value.textContent = item.outputText + ' · ' + item.calls + ' 次';
+
+      const track = document.createElement('div');
+      track.className = 'track';
+      const fill = document.createElement('div');
+      fill.className = 'fill';
+      // 动态宽度只能走 CSSOM：CSP 会丢弃 HTML 字符串里的内联 style
+      fill.style.width = Math.max(2, Math.round(item.ratio * 100)) + '%';
+      track.appendChild(fill);
+
+      row.append(name, value, track);
+      box.appendChild(row);
+    }
   }
 
   window.addEventListener('message', (event) => {
@@ -1370,6 +1936,13 @@ function buildHtml(webview) {
   bindCardToggle('account-card', 'detail');
   bindCardToggle('ctx-card', 'ctx-detail');
   $('refresh').addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
+  $('tab-overview').addEventListener('click', () => vscode.postMessage({ type: 'setTab', tab: 'overview' }));
+  $('tab-stats').addEventListener('click', () => vscode.postMessage({ type: 'setTab', tab: 'stats' }));
+  document.querySelectorAll('.chip[data-window]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      vscode.postMessage({ type: 'setWindow', window: chip.dataset.window });
+    });
+  });
   $('privacy').addEventListener('click', () => vscode.postMessage({ type: 'togglePrivacy' }));
   $('pick').addEventListener('click', () => vscode.postMessage({ type: 'pick' }));
   $('copy-session').addEventListener('click', () => vscode.postMessage({ type: 'copySession' }));
@@ -1586,6 +2159,22 @@ function activate(context) {
           state.baseTried = false;
           void refreshQuota();
           void refreshContext();
+          void refreshStats(true);
+          return;
+        }
+        if (msg?.type === 'setTab' && (msg.tab === 'overview' || msg.tab === 'stats')) {
+          state.stats.tab = msg.tab;
+          render();
+          if (msg.tab === 'stats' && !state.stats.result && !state.stats.scanBusy) {
+            void refreshStats(false);
+          }
+          return;
+        }
+        if (
+          msg?.type === 'setWindow' &&
+          ['today', '7d', '30d', 'all'].includes(msg.window)
+        ) {
+          void setStatsWindow(msg.window);
           return;
         }
         if (msg?.type === 'pick') {
@@ -1655,6 +2244,11 @@ function activate(context) {
   // 首轮全量加载，随后进入定时调度
   void refreshQuota();
   void refreshContext();
+  // 统计走后台增量扫描：先读磁盘缓存瞬时出结果，再补齐变化的会话。
+  // 延后启动，避免与首屏的额度/上下文刷新抢 hub。
+  setTimeout(() => {
+    if (extensionContext) void refreshStats(false);
+  }, 3000);
   startTicker();
 }
 

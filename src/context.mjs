@@ -120,6 +120,9 @@ function normalizeEntry(entry) {
     inputTokens: Number(usage.inputTokens) || 0,
     cacheReadTokens: Number(usage.cacheReadTokens) || 0,
     outputTokens,
+    // 输出总量的细分：思考 Token 与正文 Token（两者之和通常等于 outputTokens）
+    thinkingTokens: Number(usage.thinkingOutputTokens) || 0,
+    responseTokens: Number(usage.responseOutputTokens) || 0,
     ttftSec,
     streamingSec,
     contextUsed,
