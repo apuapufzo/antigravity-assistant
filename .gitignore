@@ -1,0 +1,12 @@
+# 构建产物与安装包（每次打包重新生成，不入库）
+.build/
+*.vsix
+
+# 依赖与临时文件
+node_modules/
+tmp/
+.DS_Store
+
+# 编辑器与系统文件
+.vscode/
+*.log
