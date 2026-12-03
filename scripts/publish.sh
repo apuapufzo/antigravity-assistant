@@ -16,11 +16,23 @@ set -eu
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT_DIR"
 
-# 终端里没有 node/npx（例如未加载 nvm）时，回落到本机已知路径
-if ! command -v npx >/dev/null 2>&1; then
-  export PATH="$HOME/.nvm/versions/node/v22.23.4/bin:$PATH"
+# vsce 3.x 用到 util.styleText（Node 20.12+ 才有）。本机 nvm 里的 v22 始终
+# 优先放到 PATH 最前，避免终端默认的旧 Node（npm 8.x）跑 vsce 时抛
+# "TypeError: (0 , util_1.styleText) is not a function"。
+NODE_DIR="$HOME/.nvm/versions/node/v22.23.4/bin"
+if [ -x "$NODE_DIR/node" ] && [ -x "$NODE_DIR/npx" ]; then
+  export PATH="$NODE_DIR:$PATH"
 fi
 NODE_BIN=$(command -v node)
+
+# 版本闸：低于 Node 20 直接停下，不把晦涩的运行时错误留给使用者
+NODE_MAJOR=$("$NODE_BIN" -p "process.versions.node.split('.')[0]")
+if [ "$NODE_MAJOR" -lt 20 ]; then
+  echo "当前 node 版本为 $("$NODE_BIN" -v)，vsce 需要 Node 20.12+。" >&2
+  echo "请把 Node 22 放到 PATH 最前再重试，例如：" >&2
+  echo "  export PATH=\"\$HOME/.nvm/versions/node/v22.23.4/bin:\$PATH\"" >&2
+  exit 1
+fi
 
 J() { "$NODE_BIN" -p "require('./package.json').$1"; }
 
