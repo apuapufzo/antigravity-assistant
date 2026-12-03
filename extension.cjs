@@ -1113,13 +1113,14 @@ function buildHtml(webview) {
     font-size: 10px; font-variant-numeric: tabular-nums;
     color: var(--vscode-descriptionForeground);
   }
+  /* 与上下文进度条（.ctx-bar）同高同圆角，视觉上是同一套进度语言 */
   .stat-model .track {
-    grid-column: 1 / -1; height: 4px; border-radius: 2px;
+    grid-column: 1 / -1; height: 7px; border-radius: 4px;
     background: color-mix(in srgb, var(--vscode-foreground, #cccccc) 12%, transparent);
     overflow: hidden;
   }
   .stat-model .fill {
-    height: 100%; border-radius: 2px;
+    height: 100%; border-radius: 4px;
     background: var(--vscode-charts-blue, #4e94ce);
   }
   /* 可折叠卡片：整卡可点，交互子元素保持自身指针 */
