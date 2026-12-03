@@ -2106,7 +2106,7 @@ function buildHtml(webview) {
 
     const title = document.createElement('div');
     title.className = 'tip-title';
-    title.textContent = day.day + ' · ' + (day.exactText || day.totalText);
+    title.textContent = day.day + ' · ' + day.totalText;
     tip.appendChild(title);
 
     (day.segments || []).forEach((seg) => {
@@ -2118,7 +2118,7 @@ function buildHtml(webview) {
       const name = document.createElement('span');
       name.textContent = seg.model;
       const value = document.createElement('b');
-      value.textContent = seg.exactText || seg.valueText;
+      value.textContent = seg.valueText;
       row.append(dot, name, value);
       tip.appendChild(row);
     });
