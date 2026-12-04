@@ -18,10 +18,20 @@ mkdir -p "$STAGE/extension"
 
 # 只拷贝运行必需的文件
 cp "$ROOT_DIR/package.json" "$STAGE/extension/"
-cp "$ROOT_DIR/README.md" "$STAGE/extension/"
 cp "$ROOT_DIR/extension.cjs" "$STAGE/extension/"
 cp -R "$ROOT_DIR/src" "$STAGE/extension/"
 cp -R "$ROOT_DIR/media" "$STAGE/extension/"
+
+# 语言包：package.json 里的 %cmd.refresh% 等占位符靠它们解析，
+# 缺失时命令面板与设置界面会直接显示占位符原文
+cp "$ROOT_DIR/package.nls.json" "$STAGE/extension/"
+cp "$ROOT_DIR/package.nls.zh-cn.json" "$STAGE/extension/"
+
+# 文档：README 供扩展页展示，CHANGELOG 与 LICENSE 供变更记录与许可证查看
+cp "$ROOT_DIR/README.md" "$STAGE/extension/"
+cp "$ROOT_DIR/README.en.md" "$STAGE/extension/"
+cp "$ROOT_DIR/CHANGELOG.md" "$STAGE/extension/"
+cp "$ROOT_DIR/LICENSE" "$STAGE/extension/LICENSE.txt"
 
 cat > "$STAGE/[Content_Types].xml" <<'XML'
 <?xml version="1.0" encoding="utf-8"?>
@@ -32,6 +42,7 @@ cat > "$STAGE/[Content_Types].xml" <<'XML'
   <Default Extension="svg" ContentType="image/svg+xml"/>
   <Default Extension="png" ContentType="image/png"/>
   <Default Extension="md" ContentType="text/markdown"/>
+  <Default Extension="txt" ContentType="text/plain"/>
 </Types>
 XML
 
@@ -64,6 +75,8 @@ cat > "$STAGE/extension.vsixmanifest" <<XML
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.Changelog" Path="extension/CHANGELOG.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true" />
   </Assets>
 </PackageManifest>
 XML
