@@ -15,7 +15,7 @@ export const THRESHOLD_RED = 0.1;
 export const THRESHOLD_YELLOW = 0.25;
 
 /** 缓存命中率良好阈值：达到即判绿 */
-export const THRESHOLD_CACHE_GREEN = 0.95;
+export const THRESHOLD_CACHE_GREEN = 0.9;
 /** 缓存命中率及格阈值：低于此值判红 */
 export const THRESHOLD_CACHE_YELLOW = 0.7;
 
