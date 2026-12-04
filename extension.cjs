@@ -493,7 +493,9 @@ function buildTooltip(format) {
     .filter(Boolean)
     .join(' · ');
   lines.push(who || '账号信息未知');
-  if (state.account?.planName) lines.push(`套餐：${state.account.planName}`);
+  // 优先展示上游原值（含 Trial 等后缀），缺失时回落到归一化文案
+  const planText = state.account?.planRawName || state.account?.planLabel || state.account?.planName;
+  if (planText) lines.push(`套餐：${planText}`);
 
   const groups = visibleQuotaGroups(state.quota);
   for (const group of groups) {
@@ -578,6 +580,10 @@ function buildPayload(format) {
     account: {
       emailText: email ? (mask ? format.maskEmail(email) : email) : '未登录',
       planName: state.account?.planName || '',
+      planLabel: state.account?.planLabel || '',
+      planTier: state.account?.planTier || '',
+      planTrial: Boolean(state.account?.planTrial),
+      planRawName: state.account?.planRawName || '',
       name: state.account?.name || '',
     },
     privacyHidden: mask,
@@ -1172,6 +1178,13 @@ function buildHtml(webview) {
     border-color: rgba(55, 148, 255, 0.45);
     border-color: color-mix(in srgb, currentColor 45%, transparent);
   }
+  /* 订阅档位配色：背景与描边由上面的 currentColor 混合自动跟随 */
+  .badge.plan.tier-free { color: var(--vscode-descriptionForeground, #8b949e); }
+  .badge.plan.tier-pro { color: var(--vscode-charts-blue, #3794ff); }
+  .badge.plan.tier-pro-trial { color: var(--vscode-charts-orange, #d29922); }
+  .badge.plan.tier-ultra,
+  .badge.plan.tier-ultra-5x { color: var(--vscode-charts-purple, #b180f0); }
+  .badge.plan.tier-ultra-20x { color: var(--vscode-charts-yellow, #e3b341); }
 
   .quota-summary { display: flex; align-items: center; gap: 9px; }
   .quota-row { display: flex; align-items: center; gap: 7px; }
@@ -1902,11 +1915,16 @@ function buildHtml(webview) {
       privacy.title = masked ? '显示完整邮箱' : '隐藏账号邮箱';
     }
     const plan = $('plan');
-    if (account.planName) {
-      plan.style.display = 'inline';
-      plan.textContent = account.planName;
-    } else {
-      plan.style.display = 'none';
+    if (plan) {
+      const planLabel = account.planLabel || account.planName;
+      if (planLabel) {
+        plan.style.display = 'inline';
+        plan.textContent = planLabel;
+        plan.className = 'badge plan tier-' + (account.planTier || 'unknown');
+        plan.title = account.planRawName ? '套餐：' + account.planRawName : '';
+      } else {
+        plan.style.display = 'none';
+      }
     }
     renderQuota(payload);
     renderContext(payload);

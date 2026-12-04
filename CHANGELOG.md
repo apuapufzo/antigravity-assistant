@@ -2,6 +2,12 @@
 
 本文件记录用户可感知的变更。版本号与 `package.json` 的 `version` 保持一致。
 
+## 0.19.0
+
+- 套餐徽章区分五档并各有配色：`Free`（灰）、`Pro`（蓝）、`Pro 试用`（橙）、`Ultra 5×`（紫）、`Ultra 20×`（金）。
+- 上游 `planInfo.planName` 对 Pro 与 Ultra 都返回 `"Pro"`、且不区分试付费，改为按 `userTier.id` / `userTier.name` 还原真实档位。
+- 试用期（`userTier.name` 含 `Trial`）在徽章上标注「试用」，悬停与状态栏提示显示上游原值（如 `Google AI Pro · Trial`）。
+
 ## 0.18.4
 
 - 扩展分类由 `Other` 改为 `AI` / `Chat`，在 Open VSX 的 AI、Chat 分类下可见，不再淹没在 Other 里。
