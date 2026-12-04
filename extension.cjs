@@ -2361,9 +2361,9 @@ async function toggleQuotaGroup(name) {
  *
  * 输出格式：
  * ```
- * 会话：数据库表分析
- * ID：442218d9-1432-48ce-b9ba-0f8c76d959dd
- * 目录：/Users/.../brain/442218d9-...
+ * 会话：会话标题
+ * ID：<会话 ID>
+ * 目录：<数据根>/brain/<会话 ID>
  * ```
  *
  * @returns {Promise<void>}
