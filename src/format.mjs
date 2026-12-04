@@ -3,7 +3,11 @@
  *
  * 阈值与官方 View Usage 面板保持一致（源码 `jetskiAgent/main.js`）：
  * 剩余 < 10% 红、< 25% 黄、其余绿。
+ *
+ * 状态栏文案已接入 i18n（阶段 1），其余文案仍为中文。
  */
+
+import { t } from './i18n.mjs';
 
 /** 红色阈值：剩余低于此值判红 */
 export const THRESHOLD_RED = 0.1;
@@ -169,16 +173,25 @@ export function formatTtft(seconds) {
  * @returns {string} 形如 `5 天 20 小时` / `1 小时 49 分钟` / `不足 1 分钟`
  */
 export function countdownText(resetAtMs, nowMs = Date.now()) {
+  const lessThanMinute = t('unit.lessThanMinute');
   const diffMs = Number(resetAtMs) - nowMs;
-  if (!Number.isFinite(diffMs) || diffMs <= 0) return '不足 1 分钟';
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return lessThanMinute;
   const totalMinutes = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMinutes / 1440);
   const hours = Math.floor((totalMinutes % 1440) / 60);
   const minutes = totalMinutes % 60;
-  if (days > 0) return hours > 0 ? `${days} 天 ${hours} 小时` : `${days} 天`;
-  if (hours > 0) return minutes > 0 ? `${hours} 小时 ${minutes} 分钟` : `${hours} 小时`;
-  if (minutes > 0) return `${minutes} 分钟`;
-  return '不足 1 分钟';
+  // 单位后缀自带分隔：中文「 天」，英文「d」，拼接后分别是「5 天」与「5d」
+  const dayUnit = t('unit.day');
+  const hourUnit = t('unit.hour');
+  const minuteUnit = t('unit.minute');
+  if (days > 0) {
+    return hours > 0 ? `${days}${dayUnit} ${hours}${hourUnit}` : `${days}${dayUnit}`;
+  }
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}${hourUnit} ${minutes}${minuteUnit}` : `${hours}${hourUnit}`;
+  }
+  if (minutes > 0) return `${minutes}${minuteUnit}`;
+  return lessThanMinute;
 }
 
 /**
@@ -189,14 +202,15 @@ export function countdownText(resetAtMs, nowMs = Date.now()) {
  * @returns {string} 形如 `刚刚` / `3 分钟前`，无数据时 `--`
  */
 export function relativeText(ms, nowMs = Date.now()) {
+  const justNow = t('rel.justNow');
   if (!ms) return '--';
   const diff = nowMs - ms;
-  if (diff < 0 || diff < 60000) return '刚刚';
+  if (diff < 0 || diff < 60000) return justNow;
   const minutes = Math.floor(diff / 60000);
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 60) return `${minutes}${t('rel.minutesAgo')}`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return `${Math.floor(hours / 24)} 天前`;
+  if (hours < 24) return `${hours}${t('rel.hoursAgo')}`;
+  return `${Math.floor(hours / 24)}${t('rel.daysAgo')}`;
 }
 
 /**
@@ -283,7 +297,7 @@ export function buildSessionChipText(input) {
  */
 export function groupLabelText(name) {
   const text = String(name || '').trim();
-  if (!text) return '额度';
+  if (!text) return t('group.fallback');
   return text.replace(/\s*models?$/i, '').trim() || text;
 }
 
@@ -308,11 +322,11 @@ export function buildStatusText(input) {
     .filter((value) => typeof value === 'number' && Number.isFinite(value));
   const level = tightest.length ? levelOf(Math.min(...tightest)) : 'gray';
 
-  const head = `${dotOf(level)} ${groupLabelText(quota?.name)}: 5小时 ${percentText(fiveHour?.remaining)} / 周 ${percentText(weekly?.remaining)}`;
+  const head = `${dotOf(level)} ${groupLabelText(quota?.name)}: ${t('status.fiveHour')} ${percentText(fiveHour?.remaining)} / ${t('status.weekly')} ${percentText(weekly?.remaining)}`;
   // 上下文单独带一个灯：绿色余量充足、黄色接近告警、红色即将触顶。
   // 状态栏文本无法调字号，方块 emoji 视觉上比同字号圆圈大一整圈，故统一用圆点。
   const ctxLight = `${dotOf(contextLevelOf(context?.percent))} `;
-  const ctxPart = `${ctxLight}上下文 ${context ? percentText(context.percent) : '--'}`;
+  const ctxPart = `${ctxLight}${t('status.context')} ${context ? percentText(context.percent) : '--'}`;
 
   // 超过 5 分钟没有新调用则归零，避免状态栏长期挂着历史数值
   let speedPart = '-- · --';

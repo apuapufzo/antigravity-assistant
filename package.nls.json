@@ -1,0 +1,13 @@
+{
+  "ext.configTitle": "Antigravity Assistant (AGA)",
+  "cmd.refresh": "Refresh Data",
+  "cmd.focus": "Open Panel",
+  "cmd.pickConversation": "Switch Followed Conversation",
+  "cmd.copyDiagnostics": "Copy Diagnostics",
+  "cmd.copySessionPlain": "Copy Session as Plain Text",
+  "config.quotaRefreshSec": "Quota refresh interval, in seconds.",
+  "config.contextRefreshSec": "Context and speed refresh interval while generating, in seconds. Falls back to 15 seconds when idle.",
+  "config.rowLimit": "Maximum number of recent calls to display.",
+  "config.maskEmail": "Whether to mask the account email.",
+  "config.hiddenGroups": "Hidden quota group names (for example \"Claude Models\"). An empty array shows all groups; toggled from the panel settings."
+}

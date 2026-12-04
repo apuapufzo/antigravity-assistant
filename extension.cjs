@@ -13,6 +13,15 @@ const vscode = require('vscode');
 
 /** @type {Promise<object>|null} 数据模块的单例 Promise */
 let modsPromise = null;
+/**
+ * 文案取值函数。数据模块加载前返回 key 本身（不会崩，只是短暂显示键名），
+ * 加载后由 i18n.t 接管。
+ *
+ * @type {(key: string) => string}
+ */
+let T = (key) => key;
+/** @type {object|null} i18n 模块引用，供 buildHtml 取整表注入 webview */
+let i18nRef = null;
 /** @type {vscode.StatusBarItem|null} 状态栏项 */
 let statusItem = null;
 /** @type {vscode.WebviewView|null} 当前面板视图 */
@@ -28,6 +37,13 @@ const RUNNING_STATUS = 'CASCADE_RUN_STATUS_RUNNING';
 const TICK_MS = 1000;
 /** 空闲时上下文刷新间隔（秒） */
 const IDLE_CONTEXT_REFRESH_SEC = 15;
+/**
+ * 停在统计页时的自动增量刷新间隔（秒）。
+ *
+ * 只做增量（未变化的会话直接命中缓存），成本约几十毫秒；全量重扫要十余秒，
+ * 因此不挂在主循环上，仍由统计页「刷新」按钮手动触发。
+ */
+const STATS_AUTO_REFRESH_SEC = 60;
 
 /** 扩展运行时状态 */
 const state = {
@@ -100,15 +116,24 @@ function getMods() {
       import('./src/picker.mjs'),
       import('./src/format.mjs'),
       import('./src/stats.mjs'),
+      import('./src/i18n.mjs'),
     ])
-      .then(([hub, quota, context, picker, format, stats]) => ({
-        hub,
-        quota,
-        context,
-        picker,
-        format,
-        stats,
-      }))
+      .then(([hub, quota, context, picker, format, stats, i18n]) => {
+        // 语言必须在任何格式化调用之前就绪，故在此统一切换
+        i18n.setLocale(vscode.env.language);
+        // 交给同步取值函数，供 buildHtml 与状态栏直接调用
+        T = (key) => i18n.t(key);
+        i18nRef = i18n;
+        return {
+          hub,
+          quota,
+          context,
+          picker,
+          format,
+          stats,
+          i18n,
+        };
+      })
       .catch((err) => {
         modsPromise = null;
         throw err;
@@ -453,10 +478,10 @@ function render() {
 
     if (statusItem) {
       if (!state.hubReady && !state.quota) {
-        statusItem.text = '$(pulse) 等待会话';
-        statusItem.tooltip = '尚未连接 Antigravity agent hub，开始对话后会自动连接。';
+        statusItem.text = '$(pulse) ' + T('status.waiting');
+        statusItem.tooltip = T('status.notConnected');
       } else if (state.error && !state.quota) {
-        statusItem.text = '$(warning) AGA：连接失败';
+        statusItem.text = T('status.connFailed');
         statusItem.tooltip = state.error;
       } else {
         const primary = visibleQuotaGroups(state.quota)[0] || null;
@@ -492,37 +517,37 @@ function buildTooltip(format) {
   const who = [state.account?.name || '', email ? (masked ? format.maskEmail(email) : email) : '']
     .filter(Boolean)
     .join(' · ');
-  lines.push(who || '账号信息未知');
+  lines.push(who || T('tooltip.unknownAccount'));
   // 优先展示上游原值（含 Trial 等后缀），缺失时回落到归一化文案
   const planText = state.account?.planRawName || state.account?.planLabel || state.account?.planName;
-  if (planText) lines.push(`套餐：${planText}`);
+  if (planText) lines.push(T('plan.prefix') + planText);
 
   const groups = visibleQuotaGroups(state.quota);
   for (const group of groups) {
     if (groups.length > 1) lines.push(`**${format.groupLabelText(group.name)}**`);
     const buckets = [
-      ['5 小时', group.fiveHour],
-      ['周', group.weekly],
+      [T('bucket.fiveHourShort'), group.fiveHour],
+      [T('bucket.weekShort'), group.weekly],
     ];
     for (const [label, bucket] of buckets) {
       if (!bucket) continue;
       lines.push(
-        `${label}剩余 ${format.percentText(bucket.remaining)}（${format.countdownText(bucket.resetAtMs)} 后重置）`
+        `${label}${T('tooltip.remaining')}${format.percentText(bucket.remaining)}${T('diag.parenOpen')}${format.countdownText(bucket.resetAtMs)}${T('tooltip.resetAfter')}`
       );
     }
   }
   if (state.context) {
     lines.push(
-      `上下文 ${format.formatTokens(state.context.used)} / ${format.formatTokens(state.context.max)}（${format.percentText(state.context.percent)}）`
+      `${T('ui.ctx.label')} ${format.formatTokens(state.context.used)} / ${format.formatTokens(state.context.max)}${T('diag.parenOpen')}${format.percentText(state.context.percent)}${T('diag.parenClose')}`
     );
   }
-  if (state.conversationTitle) lines.push(`会话：${state.conversationTitle}`);
+  if (state.conversationTitle) lines.push(T('tooltip.session') + state.conversationTitle);
   lines.push(
     state.lastQuotaAtMs
-      ? `更新于 ${new Date(state.lastQuotaAtMs).toLocaleTimeString('zh-CN', { hour12: false })}`
-      : '尚未刷新'
+      ? T('tooltip.updatedAt') + new Date(state.lastQuotaAtMs).toLocaleTimeString(i18nRef ? i18nRef.currentLocale() : 'zh-CN', { hour12: false })
+      : T('tooltip.notRefreshed')
   );
-  lines.push('点击打开 AGA 面板');
+  lines.push(T('status.openPanel'));
 
   const md = new vscode.MarkdownString(lines.join('  \n'));
   md.isTrusted = false;
@@ -578,7 +603,7 @@ function buildPayload(format) {
 
   return {
     account: {
-      emailText: email ? (mask ? format.maskEmail(email) : email) : '未登录',
+      emailText: email ? (mask ? format.maskEmail(email) : email) : T('ui.email.loggedOut'),
       planName: state.account?.planName || '',
       planLabel: state.account?.planLabel || '',
       planTier: state.account?.planTier || '',
@@ -633,12 +658,12 @@ function buildPayload(format) {
       timeDateText: row.timeMs ? formatDateText(row.timeMs) : '',
       timeClockText: row.timeMs ? formatClockText(row.timeMs) : '--:--',
       timeTitle: row.timeMs ? new Date(row.timeMs).toLocaleString('zh-CN') : '',
-      model: row.model || '(未知模型)',
+      model: row.model || T('stats.unknownModel'),
       modelTitle: row.modelDisplay || row.model || '',
       thinkingText: row.thinkingLabel || '',
       hasSubagent: Boolean(row.hasSubagent),
       subagentTitle: row.hasSubagent
-        ? '本次执行发起了子代理（invoke_subagent / send_message）。子代理自身的 Token 不计入本会话的调用记录。'
+        ? T('rows.subagentTitle')
         : '',
       speedText: (row.isLive && row.speed !== null ? '~' : '') + format.formatSpeed(row.speed),
       speedUnit: row.speed === null ? '' : 'tok/s',
@@ -648,8 +673,8 @@ function buildPayload(format) {
       cacheColor: format.colorOf(format.cacheLevelOf(row.cacheRatio)),
       cacheTitle:
         row.cacheRatio === null
-          ? '无提示词 Token 数据'
-          : `缓存读取 ${format.formatTokens(row.cacheReadTokens)} / 新鲜输入 ${format.formatTokens(row.inputTokens)}`,
+          ? T('rows.noCacheTokens')
+          : T('stats.cachePrefix') + format.formatTokens(row.cacheReadTokens) + T('rows.freshInput') + format.formatTokens(row.inputTokens),
       isLive: row.isLive,
     })),
     error: state.error,
@@ -806,33 +831,33 @@ function speedTitleOf(row, format) {
   const parts = [];
   switch (row.speedReason) {
     case 'live_estimate':
-      parts.push('生成中：按已耗时估算（与完成后的请求级口径一致）');
+      parts.push(T('speed.live'));
       break;
     case 'short_sample':
-      parts.push('输出 Token 少于 50，样本偏短');
+      parts.push(T('speed.shortSample'));
       break;
     case 'timing_too_short':
-      parts.push('请求耗时不足 0.5 秒，不计速度');
+      parts.push(T('speed.tooShort'));
       break;
     case 'no_total_duration':
-      parts.push('缺少步骤结束时间，无法计算');
+      parts.push(T('speed.noEnd'));
       break;
     case 'no_output_tokens':
-      parts.push('本次调用没有输出 Token');
+      parts.push(T('speed.noOutput'));
       break;
     case 'inconsistent_timing':
-      parts.push('首字晚于请求总耗时，时间戳自相矛盾');
+      parts.push(T('speed.badTiming'));
       break;
     default:
       if (typeof row.speedReason === 'string' && row.speedReason.startsWith('status_')) {
-        parts.push(`步骤未正常结束（${row.speedReason.slice(7)}），不计速度`);
+        parts.push(T('speed.canceled') + row.speedReason.slice(7) + T('speed.canceledSuffix'));
       }
   }
   if (row.speed !== null && row.totalSec) {
-    parts.push(`请求级：${format.formatTokens(row.outputTokens)} tok / ${row.totalSec.toFixed(2)} s`);
+    parts.push(T('speed.requestLevel') + format.formatTokens(row.outputTokens) + ' tok / ' + row.totalSec.toFixed(2) + ' s');
   }
   if (typeof row.streamSpeed === 'number' && Number.isFinite(row.streamSpeed)) {
-    parts.push(`吐字速率 ${row.streamSpeed.toFixed(1)} tok/s（流式 ${Number(row.streamingSec).toFixed(2)} s）`);
+    parts.push(T('speed.streamRate') + row.streamSpeed.toFixed(1) + ' tok/s' + T('speed.streamSuffix') + Number(row.streamingSec).toFixed(2) + ' s)');
   }
   return parts.join('\n');
 }
@@ -875,8 +900,12 @@ function buildHtml(webview) {
     `script-src 'nonce-${nonce}'`,
   ].join('; ');
 
+  // 注入当前语言的整张文案表，供 webview 内的动态文案使用
+  const messages = JSON.stringify(i18nRef ? i18nRef.messages() : {});
+  const htmlLang = i18nRef && i18nRef.currentLocale().startsWith('zh') ? 'zh-CN' : 'en';
+
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${htmlLang}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
@@ -1266,7 +1295,8 @@ function buildHtml(webview) {
     display: inline-flex; align-items: baseline;
     flex: 0 1 auto; min-width: 0; max-width: 52%;
   }
-  .conv-paren { flex: 0 0 auto; color: var(--vscode-descriptionForeground); font-size: 10px; }
+  /* white-space: pre 让英文的半角括号保留前导空格，中文全角括号不受影响 */
+  .conv-paren { flex: 0 0 auto; color: var(--vscode-descriptionForeground); font-size: 10px; white-space: pre; }
   .conv-id {
     flex: 0 1 auto; min-width: 0;
     color: var(--vscode-descriptionForeground);
@@ -1390,14 +1420,14 @@ function buildHtml(webview) {
 <body>
   <div class="header">
     <span class="header-actions">
-      <button id="settings" class="icon-btn" title="设置：选择要显示的额度分组">
+      <button id="settings" class="icon-btn" title="${T('ui.settings.btnTitle')}">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"></path>
           <circle cx="12" cy="12" r="3"></circle>
         </svg>
       </button>
-      <button id="privacy" class="icon-btn" title="隐藏账号邮箱">
+      <button id="privacy" class="icon-btn" title="${T('ui.privacy.hide')}">
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
              stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M1.6 8S3.9 3.9 8 3.9 14.4 8 14.4 8 12.1 12.1 8 12.1 1.6 8 1.6 8Z"></path>
@@ -1405,7 +1435,7 @@ function buildHtml(webview) {
           <path id="privacy-slash" d="M2.2 2.2 13.8 13.8"></path>
         </svg>
       </button>
-      <button id="refresh" class="icon-btn" title="刷新">
+      <button id="refresh" class="icon-btn" title="${T('ui.refresh.title')}">
         <svg width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor"
              stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
           <path d="M13.1 8a5.1 5.1 0 1 1-1.49-3.61"></path>
@@ -1416,25 +1446,25 @@ function buildHtml(webview) {
   </div>
 
   <div class="settings-pop" id="settings-pop">
-    <div class="settings-title">显示额度分组</div>
+    <div class="settings-title">${T('ui.settings.title')}</div>
     <div id="settings-list"></div>
-    <div class="settings-hint" id="settings-hint">默认全部勾选；未列出的分组表示当前套餐未提供。</div>
+    <div class="settings-hint" id="settings-hint">${T('ui.settings.hint')}</div>
   </div>
 
   <div class="tabs">
-    <button class="tab active" id="tab-overview" data-tab="overview">概览</button>
-    <button class="tab" id="tab-stats" data-tab="stats">统计</button>
+    <button class="tab active" id="tab-overview" data-tab="overview">${T('ui.tab.overview')}</button>
+    <button class="tab" id="tab-stats" data-tab="stats">${T('ui.tab.stats')}</button>
   </div>
 
   <div id="overview-view">
   <div class="card accent collapsible" id="account-card">
     <div class="card-head">
-      <span class="email" id="email">未登录</span>
-      <span class="badge active">当前激活</span>
+      <span class="email" id="email">${T('ui.email.loggedOut')}</span>
+      <span class="badge active">${T('ui.badge.active')}</span>
       <span class="badge plan" id="plan"></span>
     </div>
     <div id="group-rows"></div>
-    <div class="updated" id="updated">等待数据…</div>
+    <div class="updated" id="updated">${T('ui.updated.waiting')}</div>
     <div class="detail" id="detail">
       <div class="expand-clip">
         <div id="detail-groups"></div>
@@ -1444,23 +1474,23 @@ function buildHtml(webview) {
 
   <div class="card collapsible" id="ctx-card">
     <div class="card-title">
-      <span>当前会话</span>
+      <span>${T('ui.card.session')}</span>
       <span class="title-actions">
-        <button class="link-btn" id="copy-session" title="复制会话名称、ID 与本机目录">复制</button>
-        <button class="link-btn" id="pick">切换</button>
-        <button class="link-btn" id="refresh-session" title="重新读取当前打开的会话并刷新上下文">刷新</button>
+        <button class="link-btn" id="copy-session" title="${T('ui.btn.copyTitle')}">${T('ui.btn.copy')}</button>
+        <button class="link-btn" id="pick">${T('ui.btn.switch')}</button>
+        <button class="link-btn" id="refresh-session" title="${T('ui.btn.refreshSessionTitle')}">${T('ui.btn.refreshSession')}</button>
       </span>
     </div>
     <div class="conv-line">
-      <span class="conv-label">会话名称：</span>
+      <span class="conv-label">${T('ui.conv.label')}</span>
       <span class="conv-name" id="conv-name">--</span>
       <span class="conv-id-wrap" id="conv-id-wrap">
-        <span class="conv-paren">（</span><span class="conv-id" id="conv-id"></span><span class="conv-paren">）</span>
+        <span class="conv-paren">${T('diag.parenOpen')}</span><span class="conv-id" id="conv-id"></span><span class="conv-paren">${T('diag.parenClose')}</span>
       </span>
     </div>
     <div class="ctx-line" id="ctx-line">
       <span class="dot" id="ctx-light"></span>
-      <span class="label">上下文</span>
+      <span class="label">${T('ui.ctx.label')}</span>
       <span class="value" id="ctx-num">--</span>
       <span class="pct" id="ctx-pct">--</span>
       <span class="chevron" id="ctx-chevron" aria-hidden="true">›</span>
@@ -1469,7 +1499,7 @@ function buildHtml(webview) {
     <div class="ctx-base" id="ctx-base"></div>
     <div class="ctx-detail" id="ctx-detail">
       <div class="expand-clip">
-        <div class="ctx-legend-title">构成明细</div>
+        <div class="ctx-legend-title">${T('ui.ctx.legend')}</div>
         <div class="ctx-legend" id="ctx-legend"></div>
       </div>
     </div>
@@ -1477,18 +1507,18 @@ function buildHtml(webview) {
 
   <div class="card rows-card" id="rows-card">
     <div class="card-title">
-      <span>最近调用</span>
+      <span>${T('ui.card.recent')}</span>
       <span class="muted" id="rows-hint"></span>
     </div>
     <div class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th class="time">时间</th>
-            <th>模型</th>
-            <th class="speed" title="请求级吞吐：输出 Token /（首字 + 流式时长），与 antigravity-usage-monitor 口径一致">速度</th>
-            <th class="ttft">首字</th>
-            <th class="cache">缓存</th>
+            <th class="time">${T('ui.col.time')}</th>
+            <th>${T('ui.col.model')}</th>
+            <th class="speed" title="${T('ui.col.speedTitle')}">${T('ui.col.speed')}</th>
+            <th class="ttft">${T('ui.col.ttft')}</th>
+            <th class="cache">${T('ui.col.cache')}</th>
           </tr>
         </thead>
         <tbody id="rows"></tbody>
@@ -1500,46 +1530,50 @@ function buildHtml(webview) {
 
   <div id="stats-view" hidden>
     <div class="stat-range">
-      <button class="chip active" data-window="today">今天</button>
-      <button class="chip" data-window="7d">7 天</button>
-      <button class="chip" data-window="30d">30 天</button>
-      <button class="chip" data-window="all">全部</button>
+      <button class="chip active" data-window="today">${T('ui.window.today')}</button>
+      <button class="chip" data-window="7d">${T('ui.window.7d')}</button>
+      <button class="chip" data-window="30d">${T('ui.window.30d')}</button>
+      <button class="chip" data-window="all">${T('ui.window.all')}</button>
       <span class="spacer"></span>
-      <button class="stat-refresh" id="stat-refresh" title="重新扫描历史会话并更新统计">刷新</button>
+      <button class="stat-refresh" id="stat-refresh" title="${T('ui.btn.rescanTitle')}">${T('ui.btn.rescan')}</button>
     </div>
     <div class="stat-scan" id="stat-scan" hidden></div>
 
     <div class="card stat-total-card">
       <div class="stat-total" id="stat-total">--</div>
-      <div class="stat-total-label">总 Token（输入 + 输出）</div>
+      <div class="stat-total-label">${T('ui.stat.total')}</div>
       <div class="stat-sub" id="stat-sub"></div>
     </div>
 
     <div class="card">
       <div class="stat-grid">
-        <div class="stat-cell"><span class="stat-v" id="stat-input">--</span><em>输入</em></div>
-        <div class="stat-cell"><span class="stat-v" id="stat-output">--</span><em>输出</em></div>
-        <div class="stat-cell"><span class="stat-v" id="stat-thinking">--</span><em>其中思考</em></div>
-        <div class="stat-cell"><span class="stat-v" id="stat-cache">--</span><em>缓存读取</em></div>
-        <div class="stat-cell"><span class="stat-v" id="stat-calls">--</span><em>调用次数</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-input">--</span><em>${T('ui.stat.input')}</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-output">--</span><em>${T('ui.stat.output')}</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-thinking">--</span><em>${T('ui.stat.thinking')}</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-cache">--</span><em>${T('ui.stat.cacheRead')}</em></div>
+        <div class="stat-cell"><span class="stat-v" id="stat-calls">--</span><em>${T('ui.stat.calls')}</em></div>
       </div>
     </div>
 
     <div class="card">
       <div class="card-title">
-        <span>最近 14 天</span>
+        <span>${T('ui.card.last14')}</span>
         <span class="muted" id="stat-chart-hint"></span>
       </div>
       <div class="stat-chart" id="stat-chart"></div>
     </div>
 
     <div class="card">
-      <div class="card-title"><span>按模型</span></div>
+      <div class="card-title"><span>${T('ui.card.byModel')}</span></div>
       <div class="stat-models" id="stat-models"></div>
     </div>
   </div>
   <div class="stat-tip" id="stat-tip" hidden></div>
 <script nonce="${nonce}">
+  /** 由扩展宿主注入的当前语言文案表 */
+  const MESSAGES = ${messages};
+  /** webview 内取文案：缺失时回落到 key 本身，避免出现 undefined */
+  const t = (key) => (MESSAGES[key] != null ? MESSAGES[key] : key);
   const vscode = acquireVsCodeApi();
   const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
   const $ = (id) => document.getElementById(id);
@@ -1551,16 +1585,16 @@ function buildHtml(webview) {
   /* 统计柱状图配色：首个颜色与「速度」列一致（vscode-charts-purple），
      上下文分段条继续用上面的 SEG_PALETTE，两者互不影响 */
   const CHART_PALETTE = ['#b180f0', '#4e94ce', '#d18616', '#3fb950', '#39c5cf', '#e5534b', '#bc8cff', '#768390'];
-  /** 分段名称的中文映射（未知名称原样展示） */
-  const SEG_NAME_ZH = {
-    'Chat Messages': '对话消息',
-    Tools: '工具调用',
-    Skills: '技能',
-    'System Prompt': '系统提示词',
-    'Mcp Tools': 'MCP 工具',
-    Subagents: '子代理',
-    Plugins: '插件',
-    Rules: '规则',
+  /** 分段名称的文案键（未知名称原样展示） */
+  const SEG_NAME_KEYS = {
+    'Chat Messages': 'seg.chatMessages',
+    Tools: 'seg.tools',
+    Skills: 'seg.skills',
+    'System Prompt': 'seg.systemPrompt',
+    'Mcp Tools': 'seg.mcpTools',
+    Subagents: 'seg.subagents',
+    Plugins: 'seg.plugins',
+    Rules: 'seg.rules',
   };
 
   function setText(id, value) {
@@ -1673,12 +1707,12 @@ function buildHtml(webview) {
 
     if (!groups.length) {
       const message = quota
-        ? (quota.allGroups && quota.allGroups.length ? '已隐藏全部额度分组' : '接口未返回额度分组')
-        : (payload.error ? '连接失败' : '等待数据…');
+        ? (quota.allGroups && quota.allGroups.length ? t('quota.hiddenAll') : t('quota.empty'))
+        : (payload.error ? t('quota.connectFailed') : t('quota.waiting'));
       rows.innerHTML = '<div class="quota-row"><span class="dot">⚪</span>'
         + '<span class="group-label">' + esc(message) + '</span>'
         + '<span class="chevron-spacer"></span></div>';
-      setText('updated', quota && quota.updatedText ? quota.updatedText + '更新' : '');
+      setText('updated', quota && quota.updatedText ? t('quota.updatedPrefix') + quota.updatedText + t('quota.updatedSuffix') : '');
       return;
     }
 
@@ -1703,18 +1737,18 @@ function buildHtml(webview) {
         chevronEl.className = 'chevron-spacer';
       }
 
-      row.append(dotEl, labelEl, metricEl('5h', group.fiveHour), metricEl('周', group.weekly), chevronEl);
+      row.append(dotEl, labelEl, metricEl('5h', group.fiveHour), metricEl(t('bucket.weekShort'), group.weekly), chevronEl);
       rows.appendChild(row);
 
       const block = document.createElement('div');
       block.className = 'detail-box';
       block.innerHTML = '<div class="detail-title">' + esc(group.label || group.name) + '</div>'
-        + detailRowHtml('五小时额度', 'desc-5h-' + index, 'pct-5h-' + index, 'ring-5h-' + index, group.fiveHour)
-        + detailRowHtml('周额度', 'desc-w-' + index, 'pct-w-' + index, 'ring-w-' + index, group.weekly);
+        + detailRowHtml(t('bucket.fiveHour'), 'desc-5h-' + index, 'pct-5h-' + index, 'ring-5h-' + index, group.fiveHour)
+        + detailRowHtml(t('bucket.weekly'), 'desc-w-' + index, 'pct-w-' + index, 'ring-w-' + index, group.weekly);
       detail.appendChild(block);
     });
 
-    setText('updated', quota.updatedText ? quota.updatedText + '更新' : '');
+    setText('updated', quota.updatedText ? t('quota.updatedPrefix') + quota.updatedText + t('quota.updatedSuffix') : '');
     groups.forEach((group, index) => {
       renderRing(
         $('ring-5h-' + index),
@@ -1745,7 +1779,7 @@ function buildHtml(webview) {
     const list = $('settings-list');
     list.innerHTML = '';
     if (!items.length) {
-      list.innerHTML = '<div class="settings-hint">尚无额度分组数据，先完成一次刷新。</div>';
+      list.innerHTML = '<div class="settings-hint">' + t('settings.empty') + '</div>';
       return;
     }
     items.forEach((entry) => {
@@ -1771,7 +1805,7 @@ function buildHtml(webview) {
     const bar = $('ctx-bar');
     const legend = $('ctx-legend');
     if (!ctx) {
-      setText('conv-name', '未找到可统计的会话');
+      setText('conv-name', t('session.none'));
       const emptyWrap = $('conv-id-wrap');
       if (emptyWrap) emptyWrap.style.display = 'none';
       setText('ctx-num', '--');
@@ -1782,20 +1816,20 @@ function buildHtml(webview) {
       setText('ctx-base', '');
       return;
     }
-    const running = ctx.runningCount > 1 ? '（' + ctx.runningCount + ' 个会话运行中）' : '';
-    setText('conv-name', (ctx.title || '(未命名会话)') + running);
+    const running = ctx.runningCount > 1 ? t('session.runningPrefix') + ctx.runningCount + t('session.runningSuffix') : '';
+    setText('conv-name', (ctx.title || t('session.unnamed')) + running);
     const idWrap = $('conv-id-wrap');
     if (idWrap) idWrap.style.display = ctx.id ? '' : 'none';
     setText('conv-id', ctx.id || '');
     const idEl = $('conv-id');
-    if (idEl && ctx.id) idEl.title = '完整会话 ID：' + ctx.id;
+    if (idEl && ctx.id) idEl.title = t('session.fullId') + ctx.id;
     setText('ctx-num', ctx.usedText + ' / ' + ctx.maxText);
     setText('ctx-pct', ctx.percentText);
     setText('ctx-light', dotOf(ctx.level));
     const ctxLightEl = $('ctx-light');
     if (ctxLightEl) {
-      ctxLightEl.title = '上下文占用档位：'
-        + (ctx.level === 'red' ? '接近上限' : ctx.level === 'yellow' ? '已用较多' : ctx.level === 'green' ? '余量充足' : '未知');
+      ctxLightEl.title = t('session.levelLabel')
+        + (ctx.level === 'red' ? t('session.levelHigh') : ctx.level === 'yellow' ? t('session.levelMedium') : ctx.level === 'green' ? t('session.levelLow') : t('session.unknown'));
     }
 
     bar.innerHTML = '';
@@ -1818,8 +1852,8 @@ function buildHtml(webview) {
       swatch.style.background = color;
       const name = document.createElement('span');
       name.className = 'nm';
-      name.textContent = SEG_NAME_ZH[seg.name] || seg.name;
-      if (SEG_NAME_ZH[seg.name]) name.title = seg.name;
+      name.textContent = SEG_NAME_KEYS[seg.name] ? t(SEG_NAME_KEYS[seg.name]) : seg.name;
+      if (SEG_NAME_KEYS[seg.name]) name.title = seg.name;
       const tokens = document.createElement('span');
       tokens.className = 'tk';
       tokens.textContent = seg.text;
@@ -1829,7 +1863,7 @@ function buildHtml(webview) {
       legend.append(swatch, name, tokens, share);
     });
 
-    setText('ctx-base', ctx.base ? '常驻开销 ' + ctx.base.totalText + '（' + ctx.base.detail + '）' : '');
+    setText('ctx-base', ctx.base ? t('session.baseOverhead') + ctx.base.totalText + t('diag.parenOpen') + ctx.base.detail + t('diag.parenClose') : '');
   }
 
   function renderRows(payload) {
@@ -1837,12 +1871,12 @@ function buildHtml(webview) {
     const empty = $('rows-empty');
     tbody.textContent = '';
     const rows = payload.rows || [];
-    setText('rows-hint', rows.length ? '最近 ' + rows.length + ' 次' : '');
+    setText('rows-hint', rows.length ? t('session.recentPrefix') + rows.length + t('session.timesSuffix') : '');
     if (!rows.length) {
       empty.style.display = 'block';
       empty.textContent = payload.hubReady
-        ? '还没有可统计的调用，先去 Antigravity IDE 里聊几句。'
-        : '尚未连接 agent hub。';
+        ? t('rows.empty')
+        : t('rows.noHub');
       return;
     }
     empty.style.display = 'none';
@@ -1883,15 +1917,15 @@ function buildHtml(webview) {
           const tag = document.createElement('span');
           tag.className = 'think';
           tag.textContent = cell.tag;
-          tag.title = '思考强度：' + cell.tag;
+          tag.title = t('thinking.prefix') + cell.tag;
           td.appendChild(tag);
         }
         if (cell.sub) {
           // 子代理标记：该次执行里发起了 invoke_subagent / send_message
           const sub = document.createElement('span');
           sub.className = 'subagent';
-          sub.textContent = '子';
-          sub.title = '本次执行发起了子代理';
+          sub.textContent = t('badge.sub');
+          sub.title = t('badge.subTitle');
           td.appendChild(sub);
           td.classList.add('has-sub');
         }
@@ -1906,13 +1940,13 @@ function buildHtml(webview) {
 
   function render(payload) {
     const account = payload.account || {};
-    setText('email', account.emailText || '未登录');
+    setText('email', account.emailText || t('ui.email.loggedOut'));
 
     const privacy = $('privacy');
     if (privacy) {
       const masked = payload.privacyHidden !== false;
       privacy.classList.toggle('masked', masked);
-      privacy.title = masked ? '显示完整邮箱' : '隐藏账号邮箱';
+      privacy.title = masked ? t('ui.privacy.show') : t('ui.privacy.hide');
     }
     const plan = $('plan');
     if (plan) {
@@ -1921,7 +1955,7 @@ function buildHtml(webview) {
         plan.style.display = 'inline';
         plan.textContent = planLabel;
         plan.className = 'badge plan tier-' + (account.planTier || 'unknown');
-        plan.title = account.planRawName ? '套餐：' + account.planRawName : '';
+        plan.title = account.planRawName ? t('plan.prefix') + account.planRawName : '';
       } else {
         plan.style.display = 'none';
       }
@@ -1946,7 +1980,7 @@ function buildHtml(webview) {
     if (!btn) return;
     const busy = Boolean(payload.sessionRefreshing);
     btn.disabled = busy;
-    btn.textContent = busy ? '刷新中' : '刷新';
+    btn.textContent = busy ? t('session.refreshing') : t('ui.btn.refreshSession');
   }
 
   /**
@@ -1987,15 +2021,15 @@ function buildHtml(webview) {
     if (refreshBtn) {
       const busy = Boolean(stats.scanning);
       refreshBtn.disabled = busy;
-      refreshBtn.textContent = busy ? '刷新中' : '刷新';
+      refreshBtn.textContent = busy ? t('session.refreshing') : t('ui.btn.refreshSession');
     }
     if (stats.scanning) {
       scan.hidden = false;
       scan.textContent =
-        '正在统计历史会话 ' + stats.scanning.done + '/' + stats.scanning.total + '…';
+        t('stats.scanning') + stats.scanning.done + '/' + stats.scanning.total + '…';
     } else if (stats.error) {
       scan.hidden = false;
-      scan.textContent = '统计失败：' + stats.error;
+      scan.textContent = t('stats.failed') + stats.error;
     } else {
       scan.hidden = true;
       scan.textContent = '';
@@ -2008,21 +2042,21 @@ function buildHtml(webview) {
     setText('stat-cache', totals ? totals.cacheText : '--');
     setText('stat-calls', totals ? totals.callsText : '--');
     // 紧凑格式会丢精度，悬停给出精确值
-    $('stat-total').title = totals ? '总计 ' + totals.exactTotal + ' Token' : '';
-    $('stat-input').title = totals ? '输入 ' + totals.exactInput : '';
-    $('stat-output').title = totals ? '输出 ' + totals.exactOutput : '';
-    $('stat-thinking').title = totals ? '其中思考 ' + totals.exactThinking : '';
-    $('stat-cache').title = totals ? '缓存读取 ' + totals.exactCache : '';
+    $('stat-total').title = totals ? t('stats.totalPrefix') + totals.exactTotal + ' Token' : '';
+    $('stat-input').title = totals ? t('stats.inputPrefix') + totals.exactInput : '';
+    $('stat-output').title = totals ? t('stats.outputPrefix') + totals.exactOutput : '';
+    $('stat-thinking').title = totals ? t('stats.thinkingPrefix') + totals.exactThinking : '';
+    $('stat-cache').title = totals ? t('stats.cachePrefix') + totals.exactCache : '';
 
     const sub = $('stat-sub');
     if (totals) {
       const cacheRate = totals.cacheRatio === null
-        ? '无缓存数据'
-        : '缓存命中 ' + (totals.cacheRatio * 100).toFixed(0) + '%';
+        ? t('stats.noCache')
+        : t('stats.cacheHit') + (totals.cacheRatio * 100).toFixed(0) + '%';
       const updated = stats.updatedText ? ' · ' + stats.updatedText : '';
-      sub.textContent = totals.callsText + ' 次调用 · ' + cacheRate + updated;
+      sub.textContent = totals.callsText + t('stats.callsSuffix') + cacheRate + updated;
     } else {
-      sub.textContent = '暂无数据';
+      sub.textContent = t('stats.empty');
     }
 
     renderStatChart(stats.daily || [], stats.peakText || '');
@@ -2042,10 +2076,10 @@ function buildHtml(webview) {
     lastChart = { days, peakText };
     box.textContent = '';
     if (!days.length) {
-      hint.textContent = '无数据';
+      hint.textContent = t('stats.noData');
       return;
     }
-    hint.textContent = peakText ? '峰值 ' + peakText : '';
+    hint.textContent = peakText ? t('stats.peak') + peakText : '';
 
     const NS = 'http://www.w3.org/2000/svg';
     const height = 132;
@@ -2065,7 +2099,7 @@ function buildHtml(webview) {
       let accH = 0;
       const segments = (day.segments || []).filter((seg) => seg.value > 0);
       if (!segments.length && day.total > 0) {
-        segments.push({ value: day.total, ratio: 1, colorIndex: 0, model: '(未知模型)', valueText: day.totalText });
+        segments.push({ value: day.total, ratio: 1, colorIndex: 0, model: t('stats.unknownModel'), valueText: day.totalText });
       }
       segments.forEach((seg) => {
         const segH = (seg.value / Math.max(day.total, 1)) * day.ratio * (plotH - 2);
@@ -2187,7 +2221,7 @@ function buildHtml(webview) {
     if (!models.length) {
       const empty = document.createElement('div');
       empty.className = 'muted';
-      empty.textContent = '暂无数据';
+      empty.textContent = t('stats.empty');
       box.appendChild(empty);
       return;
     }
@@ -2202,8 +2236,8 @@ function buildHtml(webview) {
 
       const value = document.createElement('span');
       value.className = 'vl';
-      value.textContent = item.outputText + ' · ' + item.calls + ' 次';
-      if (item.exactText) value.title = '输出 ' + item.exactText + ' Token';
+      value.textContent = item.outputText + ' · ' + item.calls + t('session.timesSuffix');
+      if (item.exactText) value.title = t('stats.outputPrefix') + item.exactText + ' Token';
 
       const track = document.createElement('div');
       track.className = 'track';
@@ -2303,7 +2337,7 @@ async function pickConversationCommand() {
   const { format } = await getMods();
   if (!state.summaries.length) await refreshContext();
   const nowMs = Date.now();
-  const items = [{ label: '跟随自动选择', id: '' }];
+  const items = [{ label: T('picker.auto'), id: '' }];
   for (const summary of state.summaries.slice(0, 60)) {
     const running = summary.status === RUNNING_STATUS ? '$(sync~spin) ' : '';
     items.push({
@@ -2313,7 +2347,7 @@ async function pickConversationCommand() {
     });
   }
   const picked = await vscode.window.showQuickPick(items, {
-    placeHolder: '选择要跟随的会话（上下文占用按该会话计算）',
+    placeHolder: T('picker.title'),
   });
   if (!picked) return;
   if (extensionContext) {
@@ -2370,7 +2404,7 @@ async function toggleQuotaGroup(name) {
  */
 async function copySessionInfo() {
   if (!state.conversationId) {
-    vscode.window.showWarningMessage('当前没有可复制的会话。');
+    vscode.window.showWarningMessage(T('copy.noSession'));
     return;
   }
   const { context, format } = await getMods();
@@ -2381,7 +2415,7 @@ async function copySessionInfo() {
     dir,
   });
   await vscode.env.clipboard.writeText(text);
-  vscode.window.showInformationMessage('已复制会话引用，粘贴到输入框会变成芯片');
+  vscode.window.showInformationMessage(T('copy.chipDone'));
 }
 
 /**
@@ -2393,7 +2427,7 @@ async function copySessionInfo() {
  */
 async function copySessionPlainCommand() {
   if (!state.conversationId) {
-    vscode.window.showWarningMessage('当前没有可复制的会话。');
+    vscode.window.showWarningMessage(T('copy.noSession'));
     return;
   }
   const { context, format } = await getMods();
@@ -2404,7 +2438,7 @@ async function copySessionPlainCommand() {
     dir,
   });
   await vscode.env.clipboard.writeText(text);
-  vscode.window.showInformationMessage('已复制会话纯文本');
+  vscode.window.showInformationMessage(T('copy.plainDone'));
 }
 
 /**
@@ -2414,19 +2448,19 @@ async function copySessionPlainCommand() {
  */
 async function copyDiagnostics() {
   const lines = [
-    'Antigravity Assistant（AGA）诊断信息',
-    `时间：${new Date().toLocaleString('zh-CN')}`,
-    `hub 就绪：${state.hubReady ? '是' : '否'}`,
-    `额度 RPC 耗时：${state.diag.quotaMs} ms`,
-    `上下文 RPC 耗时：${state.diag.contextMs} ms`,
-    `额度更新时间：${state.lastQuotaAtMs ? new Date(state.lastQuotaAtMs).toLocaleString('zh-CN') : '未刷新'}`,
-    `当前会话：${state.conversationId ? state.conversationId.slice(0, 8) + '…' : '无'}（${state.conversationSource}）`,
-    `运行中会话数：${state.runningCount}`,
-    `调用记录数：${state.rows.length}`,
-    `错误：${state.error || '无'}`,
+    T('diag.title'),
+    T('diag.time') + new Date().toLocaleString(i18nRef ? i18nRef.currentLocale() : 'zh-CN'),
+    T('diag.hubReady') + (state.hubReady ? T('diag.yes') : T('diag.no')),
+    T('diag.quotaRpc') + state.diag.quotaMs + ' ms',
+    T('diag.ctxRpc') + state.diag.contextMs + ' ms',
+    T('diag.quotaUpdated') + (state.lastQuotaAtMs ? new Date(state.lastQuotaAtMs).toLocaleString(i18nRef ? i18nRef.currentLocale() : 'zh-CN') : T('diag.neverRefreshed')),
+    T('diag.currentSession') + (state.conversationId ? state.conversationId.slice(0, 8) + '…' : T('diag.none')) + T('diag.parenOpen') + state.conversationSource + T('diag.parenClose'),
+    T('diag.runningCount') + state.runningCount,
+    T('diag.callCount') + state.rows.length,
+    T('diag.error') + (state.error || T('diag.none')),
   ];
   await vscode.env.clipboard.writeText(lines.join('\n'));
-  vscode.window.showInformationMessage('诊断信息已复制（已脱敏）');
+  vscode.window.showInformationMessage(T('diag.copied'));
 }
 
 /**
@@ -2449,6 +2483,16 @@ function startTicker() {
     if (now - state.lastContextAttemptMs >= ctxSec * 1000) {
       void refreshContext();
     }
+    // 统计：仅当面板可见且停在统计页时，按固定间隔做增量刷新。
+    // 面板不可见或停在概览页时不跑，避免无谓的磁盘扫描。
+    const statsVisible = Boolean(currentView && currentView.visible && state.stats.tab === 'stats');
+    if (
+      statsVisible &&
+      !state.stats.scanBusy &&
+      now - state.stats.lastScanAtMs >= STATS_AUTO_REFRESH_SEC * 1000
+    ) {
+      void refreshStats(false);
+    }
   }, TICK_MS);
 }
 
@@ -2461,10 +2505,12 @@ function startTicker() {
 function activate(context) {
   extensionContext = context;
 
+  // 数据模块加载前就要显示状态栏，此处用最轻量的语言判断占位，随后由 i18n 接管
+  const uiIsZh = /^zh/i.test(vscode.env.language || '');
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusItem.command = 'agideLite.focus';
-  statusItem.text = '$(pulse) 等待会话';
-  statusItem.tooltip = '点击打开 AGA 面板';
+  statusItem.text = '$(pulse) ' + (uiIsZh ? '等待会话' : 'Waiting for session');
+  statusItem.tooltip = uiIsZh ? '点击打开 AGA 面板' : 'Click to open the AGA panel';
   statusItem.show();
   context.subscriptions.push(statusItem);
 
@@ -2550,7 +2596,7 @@ function activate(context) {
       state.baseTried = false;
       await Promise.all([refreshQuota(), refreshContext()]);
       vscode.window.showInformationMessage(
-        state.error ? `刷新失败：${state.error}` : `已刷新，${state.rows.length} 条调用记录`
+        state.error ? T('cmd.refreshFailed') + state.error : T('cmd.refreshed') + state.rows.length + T('session.timesSuffix')
       );
     })
   );

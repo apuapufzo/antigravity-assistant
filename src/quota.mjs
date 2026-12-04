@@ -10,6 +10,7 @@
  */
 
 import { callRpc } from './hub.mjs';
+import { t } from './i18n.mjs';
 
 /**
  * 把单个额度桶归一化为内部结构。
@@ -97,7 +98,7 @@ function resolvePlanTier(status) {
     const suffix = multiplier ? ` ${multiplier.replace('x', '×')}` : '';
     return {
       tier: multiplier ? `ultra-${multiplier}` : 'ultra',
-      label: `Ultra${suffix}${isTrial ? ' 试用' : ''}`,
+      label: `Ultra${suffix}${isTrial ? ' ' + t('plan.trial') : ''}`,
       trial: isTrial,
       rawName: tierName || planName || 'Google AI Ultra',
     };
@@ -117,7 +118,7 @@ function resolvePlanTier(status) {
   if (isTrial) {
     return {
       tier: 'pro-trial',
-      label: 'Pro 试用',
+      label: 'Pro ' + t('plan.trial'),
       trial: true,
       rawName: tierName || planName || 'Google AI Pro · Trial',
     };

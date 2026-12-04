@@ -1,0 +1,13 @@
+{
+  "ext.configTitle": "Antigravity Assistant（AGA）",
+  "cmd.refresh": "刷新数据",
+  "cmd.focus": "打开面板",
+  "cmd.pickConversation": "切换跟随的会话",
+  "cmd.copyDiagnostics": "复制诊断信息",
+  "cmd.copySessionPlain": "复制会话纯文本",
+  "config.quotaRefreshSec": "额度刷新间隔（秒）。",
+  "config.contextRefreshSec": "生成中的上下文/速度刷新间隔（秒）。空闲时自动降为 15 秒。",
+  "config.rowLimit": "最近调用列表最多显示多少条。",
+  "config.maskEmail": "是否对账号邮箱打码显示。",
+  "config.hiddenGroups": "被隐藏的额度分组名（如 \"Claude Models\"）。默认空数组，表示全部显示；在面板设置里勾选即写回此值。"
+}
